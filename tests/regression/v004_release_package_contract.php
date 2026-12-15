@@ -169,16 +169,19 @@ $assert(
     '(A3) 排除政策：CHANGELOG／tests／bin／superpowers 排除，README／docs／SDK／skills 保留'
 );
 
-// 🔴 #2G：AI 代理／編輯器的工作目錄與 macOS 殘留檔一律不得出貨。
+// 🔴 #2G：工具的隱藏工作目錄（任何以點開頭的路徑片段）與 macOS 殘留檔一律不得出貨。
 //
-// 它們裝的是交接筆記、審查紀錄、未完成的 gate 清單——給我們自己看的東西，卻會
-// 隨包散佈到每一個安裝站點的檔案系統（多半在 web root 底下）。
+// 它們裝的是工作筆記、審查紀錄、未完成的 gate 清單——給我們自己看的東西，卻會
+// 隨包散佈到每一個安裝站點的檔案系統（多半在 web root 底下）。不列工具名稱，
+// 任何以點開頭的路徑片段都排除，換了工具也不會漏。
 $agent_leak_cases = [
-    '.codex/handoff.md',
-    '.codex/notes/x.txt',
-    '.claude/settings.json',
-    '.claude/skills/y/SKILL.md',
+    '.workbench',
+    '.workbench/notes.md',
+    '.workbench/notes/x.txt',
+    '.assistant/settings.json',
+    '.assistant/skills/y/SKILL.md',
     '.agents/reviewer.md',
+    'src/.cache/x.php',
     '.DS_Store',
     'src/.DS_Store',
     'docs/.DS_Store',
@@ -191,12 +194,13 @@ foreach ($agent_leak_cases as $case) {
 }
 $assert(
     [] === $agent_leaks,
-    '(A8) 🔴 .codex／.claude／.agents／.DS_Store 一律排除（漏網：' . (implode(', ', $agent_leaks) ?: '無') . '）'
+    '(A8) 🔴 以點開頭的工作目錄與 .DS_Store 一律排除（漏網：' . (implode(', ', $agent_leaks) ?: '無') . '）'
 );
 
 // 反例的反例：名字**看起來像**但不是的，不得被誤擋。
 $assert(
-    null === ys_cart_ecpay_release_exclusion_reason('docs/claude-integration.md')
+    null === ys_cart_ecpay_release_exclusion_reason('docs/assistant-integration.md')
+    && null === ys_cart_ecpay_release_exclusion_reason('docs/workbench.md')
     && null === ys_cart_ecpay_release_exclusion_reason('src/Support/DSStoreHelper.php')
     && null === ys_cart_ecpay_release_exclusion_reason('skills/agents-guide.md'),
     '(A9) 排除以完整路徑片段為準——名字相近的正常檔案不受影響'

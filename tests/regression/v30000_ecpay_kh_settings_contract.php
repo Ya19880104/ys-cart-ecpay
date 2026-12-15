@@ -49,7 +49,7 @@ a9_check( 'method false renders byte-identical legacy output too', $result['fall
 a9_check( 'core2 fixture genuinely lacks method; core3 has the capability', $result['has_method'] === ( $mode === 'core3' ) );
 a9_check( 'all four actual controller tabs with enabled states and source modes', count( $result['rows'] ) === 32 );
 a9_check( 'legacy golden came from published 0.5.13 and covers all 49 cases', $golden['source_commit'] === 'd66f941a19445a2b001e68adea44f1bb48057792' && count( $golden['page_SHA256'] ) === 32 && count( $golden['notification_SHA256'] ) === 17 );
-// 整合（CTRL1015-ADDON-ECPAY-INTEG-1206，R3 裁定付款清單取解析線 27db9384）：舊樣板多了 payment_list_malformed／
+// 整合（付款清單整合，R3 裁定付款清單取解析線 27db9384）：舊樣板多了 payment_list_malformed／
 // payment_list_read_failed 兩則訊息與 payment_list_error 顯示，只在清單損毀或讀不到時多輸出；0.5.13 的畫面位元組不變
 // （core2 模式各格照舊核 golden）。舊樣板釘值改釘 27db9384 的 git 物件匯出，0.5.13 原釘值仍留在 golden 檔並一起核。
 const A9_LEGACY_TEMPLATE_SHA256_27DB = 'b9b4754452b7212ffddfb83c196df997cf7a0273182c83cedc9b904f769367d6';

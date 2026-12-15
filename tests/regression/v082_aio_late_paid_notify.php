@@ -1,6 +1,6 @@
 <?php
 /**
- * v082 — AIO /ecpay/notify：晚到的成功付款不再「ACK 且零寫入」（終審 J-04；CTRL1015-ADDON-ECPAY-ECPG-NOTIFY-J-FIX-1204）
+ * v082 — AIO /ecpay/notify：晚到的成功付款不再「ACK 且零寫入」（終審 J-04；晚到付款修正）
  *
  * 0.5.13 以前，已驗章、回報付款成功（RtnCode 1、不是模擬付款）的通知落在兩處都直接回 1|OK、什麼都沒記：
  *   - 屬於已歸檔的付款嘗試（顧客已重新付款），延遲通知帳本也沒收下它（信用卡這類沒有離線繳費憑據的前手）；
@@ -12,19 +12,19 @@
  *                     記 CRITICAL（已退款或訂單列是另一個 TradeNo 時註明重複付款），落盤才 ACK。
  *   A-ARCHIVED-CREDIT／A-FAILURE-UNBOUND  已歸檔或失敗方向也綁不上、訂單已結束：查單核實、交核心公開的
  *                     notify_paid_after_close()，留記號、CRITICAL、ACK。
- *   主控 CTRL1015 12-04 裁定 J-04(2)（具名的期望變更；原本這些格是 CRITICAL、HTTP 500、零寫入）：查單核實、但沒有安全入口
+ *   12-04 裁定 J-04(2)（具名的期望變更；原本這些格是 CRITICAL、HTTP 500、零寫入）：查單核實、但沒有安全入口
  *   套用到訂單的付款，在付款明細 ecpay_late_paid 留記錄並在同一次寫入加訂單備註（核心 with_note()；核心沒有時外掛照 notes
  *   形狀自己加），釘訂單狀態 CAS，落盤才 ACK：
  *     A-ARCHIVED-PENDING（open_order）、A-ARCHIVED-PAID／A-UNBOUND-PAID-OTHER／A-RACE-OTHER（duplicate，CRITICAL 寫明重複付款）、
  *     A-FAILURE-UNBOUND-PENDING／A-UNSUPPORTED-STATE／A-CORE-REFUSED-OPEN（unattributed）。
  *     A-RECORD-*：重送不再查單、寫不進去／CAS 不符／記錄讀不懂都 500、核心沒有 with_note() 的備援、寫入當下重讀到
  *     並行的重送已記錄同一筆就不重複記錄與備註。
- *   主控 CTRL1015 12-05 裁定 R5-3（具名的期望變更）：已結束訂單留記號時，核心的備註照舊，外掛在留記號的同一次寫入另加一則訂單備註
+ *   12-05 裁定 R5-3（具名的期望變更）：已結束訂單留記號時，核心的備註照舊，外掛在留記號的同一次寫入另加一則訂單備註
  *   （綠界訂單編號、交易編號、金額）；只有確定重複付款（訂單列記著另一筆交易：一般綠界的訂單列只由已付款的 CAS 寫）才寫「重複付款，
  *   請到綠界後台人工退款」與那一筆交易編號，其他寫「請到綠界後台核對並人工處理」。A-LATE-TIMEOUT、A-ARCHIVED-CREDIT、
  *   A-FAILURE-UNBOUND、A-REFUNDED-DUPLICATE、A-CLOSED-OTHER-TRADE 的事件順序在 marker-write 之前多了 core-note、notes-write（原本
  *   沒有），另加備註內容檢查；新格 A-R3-…：已退款＋訂單列別筆（確定）、記號並行已寫（不加備註）、記號讀不懂（不加備註、500）。
- *   主控 CTRL1015 12-05 第六顆裁定（具名的期望變更）：
+ *   12-05 第六顆裁定（具名的期望變更）：
  *     2／3 確定重複付款＝訂單上已有另一筆成功付款（已付款／履約中，或已退款而訂單列記別筆）而這次是不同交易；已取消、已關閉不算。
  *          A-CLOSED-OTHER-TRADE（已取消＋訂單列別筆）改成不確定：備註只寫事實、CRITICAL 不寫重複付款；A-REFUNDED-DUPLICATE（已退款、
  *          訂單列沒有值）的 CRITICAL 不再寫重複付款。已付款而訂單列沒有值＝判不出由哪一筆付清：possible_duplicate（新格 A-R6-PAID-…），
@@ -36,13 +36,13 @@
  *          A-R3-REFUNDED-OTHER 的事件尾端多這三個；提示寫不進去照樣 ACK（A-R6-ALERT-THROWS）。訂單列就是這一筆（核心當原付款重送、
  *          刻意不通知）且範本在時不提示（A-R6-SAME-ROW）。提示只在「這一次是我們寫下記號」時發：核心 CAS 衝突重跑 mutator 時
  *          每次重新判斷（A-R6-CAS-RETRY-…；替身 detail_on_conflict 模擬衝突一次）。
- *   主控 CTRL1015 12-05 非作者終審 K-02（CTRL1015-ADDON-ECPAY-ECPG-K01K02-1205；具名的期望變更）：A-R6-SAME-ROW 原本「訂單列就是這一筆
+ *   12-05 非作者終審 K-02（K-01／K-02 修正；具名的期望變更）：A-R6-SAME-ROW 原本「訂單列就是這一筆
  *     ＝核心刻意不通知，不提示」。核心只在原付款重送的條件全部成立時才刻意不通知（核心 3.0.2 的 YSOrderRefundEligibility::
  *     original_payment_recorded() 回 true、訂單在核心現金道、核心收款狀態讀得懂）；這格的子程序沒有這個核心類別（同 2.67.11～3.0.1 的
  *     核心），核心會照常走現金道，店家信沒寄出就要提示：事件尾端改成 $mail_tail（not_notified）。新格 A-K02-…：子程序情境名以 k02- 開頭
  *     時才宣告核心付款明細 YSPaymentDetailStore 與 YSOrderRefundEligibility 的替身（原有各格不受影響），問到 original_payment_recorded()
  *     記 eligibility 事件；條件成立不提示、外掛備註寫明是原付款的再次通知（O-06），任一條不成立照樣提示。
- *   主控 CTRL1015 12-05 K01K02 R2 裁定 (4)：原付款重送是核心預期的重送、店家不用做事：log 改記 info，寫「同一筆付款重送，已確認為訂單
+ *   12-05 K01K02 R2 裁定 (4)：原付款重送是核心預期的重送、店家不用做事：log 改記 info，寫「同一筆付款重送，已確認為訂單
  *     記錄的原付款，無需處理」，不記 CRITICAL。具名的期望變更：A-K02-REPLAY、A-K02-REPLAY-TEMPLATE-MISSING、A-K02-CANCELLED-REPLAY 的
  *     事件 log:critical 改成 log:info。YSLogger 替身另把「等級<TAB>訊息」逐行寫進記號檔旁的 .log 檔（事件不變，原有各格不受影響），
  *     新格 A-K02-LOG-LEVEL 讀它：原付款重送記 info 與字樣；不確定、確定重複、已付款的可能重複付款照舊 CRITICAL 與人工處理／退款字樣。
@@ -117,7 +117,7 @@ namespace {
 	}
 
 	/**
-	 * 主控 12-05 第六顆裁定 5 時後台中央提示存在 option（記憶體替身；寫入時記 alert-write 事件，情境 option_throws 模擬寫入丟例外）。
+	 * 12-05 第六顆裁定 5 時後台中央提示存在 option（記憶體替身；寫入時記 alert-write 事件，情境 option_throws 模擬寫入丟例外）。
 	 * 使用者 12-10 拿掉提示後，外掛不再寫這個 option；替身留著當絆線：寫了就多一個 alert-write 事件，事件順序對不上。
 	 */
 	$GLOBALS['v082_options'] = [];
@@ -194,12 +194,12 @@ namespace {
 			'failure-unbound'       => ['status' => 'timeout', 'dispatch' => 'none'],
 			'refunded-duplicate'    => ['status' => 'refunded'],
 			'closed-other-trade'    => ['status' => 'cancelled', 'gateway_trade_no' => 'FIRST-TRADE'],
-			// 主控 CTRL1015 12-05 裁定 R5-3：已結束訂單的外掛備註。
+			// 12-05 裁定 R5-3：已結束訂單的外掛備註。
 			'r3-refunded-other'     => ['status' => 'refunded', 'gateway_trade_no' => 'FIRST-TRADE'],
 			'r3-closed-concurrent'  => ['status' => 'timeout', 'detail_at_mutate' => $unbound_marker],
 			'r3-closed-unreadable'  => ['status' => 'timeout', 'detail' => ['ecpay_paid_after_close' => ['trade_no' => 'OTHER-TRADE']]],
 			'unsupported-state'     => ['status' => 'remit_reported'],
-			// 主控 CTRL1015 12-04 裁定 J-04(2)：查單核實的付款一律落盤（記錄＋訂單備註，訂單狀態 CAS）才 ACK。
+			// 12-04 裁定 J-04(2)：查單核實的付款一律落盤（記錄＋訂單備註，訂單狀態 CAS）才 ACK。
 			'archived-paid-same'    => ['status' => 'processing', 'archived' => true, 'dispatch' => 'submitted', 'gateway_trade_no' => 'LOCAL-TRADE-1'],
 			'archived-paid-query-unpaid' => ['status' => 'processing', 'archived' => true, 'dispatch' => 'submitted', 'gateway_trade_no' => 'OTHER-TRADE', 'query' => $query(['TradeStatus' => '0'])],
 			'failure-unbound-pending' => ['dispatch' => 'none'],
@@ -225,7 +225,7 @@ namespace {
 			'ctl-normal-paid'       => ['dispatch' => 'submitted'],
 			'ctl-normal-installment' => array_merge($installment, ['dispatch' => 'submitted']),
 			'ctl-ecpg-current'      => ['dispatch' => 'submitted', 'gateway' => 'ys_ec_ecpay_ecpg_credit', 'detail' => ['payment_method' => 'ys_ec_ecpay_ecpg_credit']],
-			// 主控 CTRL1015 12-05 第六顆裁定 2～5。
+			// 12-05 第六顆裁定 2～5。
 			'r6-noted'              => ['status' => 'timeout', 'core_notify' => 'claim'],
 			'r6-noted-archived'     => ['status' => 'timeout', 'archived' => true, 'dispatch' => 'submitted', 'core_notify' => 'claim'],
 			'r6-noted-certain'      => ['status' => 'refunded', 'gateway_trade_no' => 'FIRST-TRADE', 'core_notify' => 'claim'],
@@ -239,7 +239,7 @@ namespace {
 			'r6-race-no-column'     => ['race' => ''],
 			'r6-cas-retry-marker'   => ['status' => 'timeout', 'detail_on_conflict' => $unbound_marker],
 			'r6-cas-retry-other'    => ['status' => 'timeout', 'detail_on_conflict' => ['v082_concurrent' => 'other writer']],
-			// 主控 CTRL1015 12-05 非作者終審 K-02：k02- 開頭的情境才有核心付款明細與 original_payment_recorded() 的替身（recorded＝true／false／throw）。
+			// 12-05 非作者終審 K-02：k02- 開頭的情境才有核心付款明細與 original_payment_recorded() 的替身（recorded＝true／false／throw）。
 			'k02-replay'            => ['status' => 'refunded', 'gateway_trade_no' => 'LOCAL-TRADE-1', 'recorded' => 'true'],
 			'k02-replay-template-missing' => ['status' => 'refunded', 'gateway_trade_no' => 'LOCAL-TRADE-1', 'recorded' => 'true', 'template' => 'missing'],
 			'k02-cancelled-replay'  => ['status' => 'cancelled', 'gateway_trade_no' => 'LOCAL-TRADE-1', 'recorded' => 'true'],
@@ -351,7 +351,7 @@ namespace YangSheep\Ecommerce\Services\Payment {
 			public const TEMPLATE_PAID_AFTER_CLOSE = 'admin_payment_received_after_close';
 
 			/**
-			 * 主控 12-05 第六顆：情境 core_notify＝''（只記呼叫，舊格）、claim（照 b571dfb 現金道寫收款事實＋核心備註＋通知認領）、
+			 * 12-05 第六顆：情境 core_notify＝''（只記呼叫，舊格）、claim（照 b571dfb 現金道寫收款事實＋核心備註＋通知認領）、
 			 * note_only（範本不存在：事實＋備註、沒有認領）、throw。核心自己的寫入直接進付款明細（不經外掛的 mutate），記 core-paid-after-close。
 			 *
 			 * @param array<string,scalar|null> $facts
@@ -440,7 +440,7 @@ namespace YangSheep\Ecommerce\Services\Payment {
 				return ['success' => true, 'retryable' => false, 'outcome' => 'won', 'from' => $from, 'to' => 'processing'];
 			}
 			\v079_event('core-refused:' . $from);
-			// 主控 12-05 第六顆：真核心（b571dfb YSPaymentLifecycleService:1760）以訂單狀態拒絕已結束訂單時自己呼叫已結束訂單收款通知；
+			// 12-05 第六顆：真核心（b571dfb YSPaymentLifecycleService:1760）以訂單狀態拒絕已結束訂單時自己呼叫已結束訂單收款通知；
 			// 只在情境設了 core_notify 時模擬，舊格照舊。
 			if ('' !== (string) ($s['core_notify'] ?? '') && in_array($from, YSPaymentSettlementPolicy::CLOSED_UNPAID_STATUSES, true)) {
 				try {
@@ -474,7 +474,7 @@ namespace YangSheep\Ecommerce\Services\Payment {
 namespace YangSheep\Ecommerce\Services\Payment {
 	if (str_starts_with((string) ($GLOBALS['argv'][2] ?? ''), 'k02-')) {
 		/**
-		 * 主控 CTRL1015 12-05 非作者終審 K-02：核心付款明細（真外掛的 OrderPaymentDetail 讀的也是這一份；情境另給 core_detail 時用它，
+		 * 12-05 非作者終審 K-02：核心付款明細（真外掛的 OrderPaymentDetail 讀的也是這一份；情境另給 core_detail 時用它，
 		 * 模擬核心收款狀態讀不懂）。只在 k02- 情境宣告。
 		 */
 		final class YSPaymentDetailStore
@@ -490,7 +490,7 @@ namespace YangSheep\Ecommerce\Services\Payment {
 
 namespace YangSheep\Ecommerce\Services\Order {
 	if (str_starts_with((string) ($GLOBALS['argv'][2] ?? ''), 'k02-')) {
-		/** 主控 CTRL1015 12-05 非作者終審 K-02：核心 3.0.2 的 original_payment_recorded()；問一次記一個 eligibility 事件（訂單 id、狀態、訂單列）。 */
+		/** 12-05 非作者終審 K-02：核心 3.0.2 的 original_payment_recorded()；問一次記一個 eligibility 事件（訂單 id、狀態、訂單列）。 */
 		final class YSOrderRefundEligibility
 		{
 			public static function original_payment_recorded(object $order): bool
@@ -612,7 +612,7 @@ namespace YangSheep\YSCartEcpay\Payment {
 namespace YangSheep\Ecommerce\Utils {
 	final class YSLogger
 	{
-		/** 主控 CTRL1015 12-05 K01K02 R2：等級與完整訊息另寫進記號檔旁的 .log 檔（不進事件序列）。 */
+		/** 12-05 K01K02 R2：等級與完整訊息另寫進記號檔旁的 .log 檔（不進事件序列）。 */
 		private static function line(string $level, string $message): void
 		{
 			if (! isset($GLOBALS['v079_marker']) || '' === (string) $GLOBALS['v079_marker']) {
@@ -626,7 +626,7 @@ namespace YangSheep\Ecommerce\Utils {
 			unset($channel);
 			self::line('error', $message);
 			$tag = str_starts_with($message, 'CRITICAL') ? 'log:critical' : 'log:error';
-			// 主控 12-05 第六顆裁定 3：「可能重複付款」與「重複付款」分開標。
+			// 12-05 第六顆裁定 3：「可能重複付款」與「重複付款」分開標。
 			if (str_contains($message, '可能重複付款')) {
 				$tag .= '-possible-duplicate';
 			} elseif (str_contains($message, '重複付款')) {
@@ -652,7 +652,7 @@ namespace YangSheep\Ecommerce\Utils {
 }
 
 namespace YangSheep\Ecommerce\Email {
-	/** 主控 12-05 第六顆：核心信件範本替身（情境 template＝missing 模擬「訂單結束後收到款項」範本不存在）；查一次記一個 template-check。 */
+	/** 12-05 第六顆：核心信件範本替身（情境 template＝missing 模擬「訂單結束後收到款項」範本不存在）；查一次記一個 template-check。 */
 	final class YSEmailManager
 	{
 		private static ?self $instance = null;
@@ -736,7 +736,7 @@ namespace YangSheep\YSCartEcpay\Support {
 			}
 			$attempt = 1;
 			if (null !== $s['detail_on_conflict']) {
-				// 主控 12-05 第六顆：核心 CAS 版本衝突一次（YSPaymentDetailStore 最多跑 5 次 mutator）。第一次跑的結果丟掉，並行的寫入者
+				// 12-05 第六顆：核心 CAS 版本衝突一次（YSPaymentDetailStore 最多跑 5 次 mutator）。第一次跑的結果丟掉，並行的寫入者
 				// 先寫好，再用最新的付款明細跑第二次。
 				$discarded = null;
 				$mutator($s['detail'], $attempt, $discarded);
@@ -789,7 +789,7 @@ namespace {
 	if (is_file($late_file)) {
 		require_once $late_file;
 	}
-	// 主控 12-05 第六顆裁定 5：後台中央提示（新檔；舊碼沒有時只有相關格會紅）。
+	// 12-05 第六顆裁定 5：後台中央提示（新檔；舊碼沒有時只有相關格會紅）。
 	if (is_file($root . '/src/Admin/EcpayPaidAfterCloseMailNotice.php')) {
 		require_once $root . '/src/Admin/EcpayPaidAfterCloseMailNotice.php';
 	}
@@ -950,7 +950,7 @@ namespace {
 			&& str_contains((string) ($last['note'] ?? ''), $phrase);
 	};
 	/**
-	 * 主控 CTRL1015 12-05 裁定 R5-3：已結束訂單的外掛備註與記號同一次寫入。剛好一則 warning 備註，帶 MerchantTradeNo／TradeNo／金額、
+	 * 12-05 裁定 R5-3：已結束訂單的外掛備註與記號同一次寫入。剛好一則 warning 備註，帶 MerchantTradeNo／TradeNo／金額、
 	 * 寫明不會自動退款；確定重複付款時寫「重複付款，請到綠界後台人工退款」與付清訂單的那一筆交易編號，否則寫「請到綠界後台核對並人工處理」。
 	 */
 	$closed_note_ok = static function (array $p, bool $certain, string $paid_by = '') use ($json): bool {
@@ -965,7 +965,7 @@ namespace {
 			&& $certain !== str_contains($note, '請到綠界後台核對並人工處理');
 	};
 	/**
-	 * 主控 12-05 第六顆裁定 5：記號落盤就 ACK，核心沒有認領通知＝店家信沒寄出。
+	 * 12-05 第六顆裁定 5：記號落盤就 ACK，核心沒有認領通知＝店家信沒寄出。
 	 * 具名的期望變更（使用者 12-10，拿掉後台全頁提示）：原本 CRITICAL 之後多 template-check、log:error、alert-write（後台中央提示）。
 	 * 改成：說明接在同一則外掛備註後面；查範本在寫外掛備註之前（$mailed() 把 template-check 插在第一個 core-note 前面），
 	 * CRITICAL 之後只剩 log:error（帶原因），不寫 option（沒有 alert-write）。
@@ -993,7 +993,7 @@ namespace {
 			&& str_ends_with($last, $mail_note[$reason])
 			&& 1 === substr_count(implode("\n", $texts), '店家通知信沒有寄出');
 	};
-	/** 主控 12-05 第六顆裁定 4：核心已寫備註（替身的核心備註以「訂單狀態是「」開頭）＝外掛只加一則補充說明，不再寫完整的一則。 */
+	/** 12-05 第六顆裁定 4：核心已寫備註（替身的核心備註以「訂單狀態是「」開頭）＝外掛只加一則補充說明，不再寫完整的一則。 */
 	$supplement_ok = static function (array $p, bool $certain, string $paid_by = '') use ($json): bool {
 		$notes = $json($p['notes-write'][0] ?? '');
 		$last  = is_array($notes) ? end($notes) : null;
@@ -1024,9 +1024,9 @@ namespace {
 		'A-CLASS 晚到成功付款的處理類別存在（src/Payment/EcpayLatePaidNotify.php）'
 	);
 
-	// 具名的期望變更（主控 CTRL1015 12-05 裁定 R5-3）：原本 marker-write 之前沒有 core-note、notes-write。核心的備註照舊（核心 mark_paid
+	// 具名的期望變更（12-05 裁定 R5-3）：原本 marker-write 之前沒有 core-note、notes-write。核心的備註照舊（核心 mark_paid
 	// 拒絕時自己寫），外掛在留記號的同一次寫入另加一則備註；訂單列沒有值＝不確定，不寫重複付款字樣。
-	// 具名的期望變更（主控 CTRL1015 12-05 第六顆裁定 5）：原本 CRITICAL 之後直接 http:200。核心沒有為這一筆認領通知（店家信沒寄），
+	// 具名的期望變更（12-05 第六顆裁定 5）：原本 CRITICAL 之後直接 http:200。核心沒有為這一筆認領通知（店家信沒寄），
 	// 多 template-check、log:error|not_notified、alert-write，照樣 ACK。下面 A-ARCHIVED-CREDIT、A-FAILURE-UNBOUND、A-REFUNDED-DUPLICATE、
 	// A-CLOSED-OTHER-TRADE、A-R3-REFUNDED-OTHER 同。
 	$cell('A-LATE-TIMEOUT 訂單已逾時、派送已結算成失敗：查單、交核心 mark_paid（失敗方向 guard）、核心以狀態拒絕後留記號＋外掛備註、CRITICAL、備註接店家信沒寄出的說明、ACK', 'late-timeout', $ok_body,
@@ -1042,12 +1042,12 @@ namespace {
 		static fn(array $p): bool => $paid_evidence($p, 'ys_ec_ecpay_credit'));
 	$cell('A-UNBOUND-PAID-REPLAY 已由這一筆推成已付款（訂單列記的就是這個 TradeNo）：重送不查單、ACK', 'unbound-paid-replay', $ok_body,
 		array_merge($unbound_head, ['http:200']));
-	// 具名的期望變更（主控 CTRL1015 12-04 裁定 J-04(2)）：原本「CRITICAL、500、零寫入」。查單核實後留記錄＋訂單備註才 ACK。
+	// 具名的期望變更（12-04 裁定 J-04(2)）：原本「CRITICAL、500、零寫入」。查單核實後留記錄＋訂單備註才 ACK。
 	$cell('A-UNBOUND-PAID-OTHER 訂單已由另一筆付款付清（重複付款）：查單、記錄 duplicate＋訂單備註（狀態 CAS）、CRITICAL 寫明重複付款、ACK', 'unbound-paid-other', $ok_body,
 		array_merge($unbound_head, ['query:YS7TLOCAL', 'core-note', 'late-record:processing', 'notes-write', 'log:critical-duplicate', 'http:200']),
 		static fn(array $p): bool => $late_entry('attempt_unbound', 'duplicate') === $json($p['late-record:processing'][0] ?? '')
 			&& $note_ok($p, '重複付款') && ['order_paid_by_another_payment'] === ($p['log:critical-duplicate'] ?? null));
-	// 具名的期望變更（主控 CTRL1015 12-05 裁定 R5-3）：原本 marker-write 之前沒有 core-note、notes-write。核心的已結束訂單收款通知照舊，
+	// 具名的期望變更（12-05 裁定 R5-3）：原本 marker-write 之前沒有 core-note、notes-write。核心的已結束訂單收款通知照舊，
 	// 外掛另加一則備註（不確定，不寫重複付款字樣）。
 	$cell('A-ARCHIVED-CREDIT 已歸檔的信用卡付款嘗試、訂單已逾時：查單、交核心 notify_paid_after_close、留記號＋外掛備註、CRITICAL、ACK', 'archived-timeout', $ok_body,
 		$mailed(array_merge(['late-probe', 'query:YS7TLOCAL', 'policy-notify', 'core-note', 'notes-write', 'marker-write:timeout', 'log:critical'], $mail_tail, ['http:200'])),
@@ -1055,7 +1055,7 @@ namespace {
 			&& $marker_entry('archived_attempt') === $json($p['marker-write:timeout'][0] ?? '') && $closed_note_ok($p, false) && $mail_ok($p, 'not_notified'));
 	$cell('A-ARCHIVED-REPLAY 已歸檔、同一筆已留記號：不查單、不通知，ACK', 'archived-replay', $ok_body,
 		['late-probe', 'http:200']);
-	// 具名的期望變更（主控 CTRL1015 12-04 裁定 J-04(2)）：下面兩格原本「核心沒有安全入口，CRITICAL、500、零寫入」。
+	// 具名的期望變更（12-04 裁定 J-04(2)）：下面兩格原本「核心沒有安全入口，CRITICAL、500、零寫入」。
 	$cell('A-ARCHIVED-PENDING 已歸檔、訂單還開著（新的付款嘗試）：查單、記錄 open_order＋訂單備註（狀態 CAS）、CRITICAL、ACK', 'archived-pending', $ok_body,
 		['late-probe', 'query:YS7TLOCAL', 'core-note', 'late-record:pending', 'notes-write', 'log:critical', 'http:200'],
 		static fn(array $p): bool => $late_entry('archived_attempt', 'open_order') === $json($p['late-record:pending'][0] ?? '')
@@ -1091,7 +1091,7 @@ namespace {
 		static fn(array $p): bool => ['attempt_stale'] === ($p['log:critical'] ?? null));
 	$cell('A-RACE-SAME CAS 前同一筆已由另一條路付清（重讀訂單列是這個 TradeNo）：ACK', 'race-same', $ok_body,
 		array_merge($unbound_head, ['query:YS7TLOCAL', $late_mark, 'guard:failure', 'core-refused:processing', 'http:200']));
-	// 具名的期望變更（主控 CTRL1015 12-04 裁定 J-04(2)）：原本「CRITICAL、500」。
+	// 具名的期望變更（12-04 裁定 J-04(2)）：原本「CRITICAL、500」。
 	$cell('A-RACE-OTHER CAS 前訂單由另一筆付清（重複付款）：重讀後記錄 duplicate＋訂單備註（釘重讀到的狀態）、CRITICAL、ACK', 'race-other', $ok_body,
 		array_merge($unbound_head, ['query:YS7TLOCAL', $late_mark, 'guard:failure', 'core-refused:processing', 'core-note', 'late-record:processing', 'notes-write', 'log:critical-duplicate', 'http:200']),
 		static fn(array $p): bool => $late_entry('attempt_unbound', 'duplicate') === $json($p['late-record:processing'][0] ?? '')
@@ -1100,9 +1100,9 @@ namespace {
 		array_merge($unbound_head, ['query:YS7TLOCAL', $late_mark, 'guard:failure', 'core-refused:timeout', 'marker-write-failed', 'log:critical', 'http:500']));
 	$cell('A-MARKER-CAS 記號用核心回報的狀態釘 CAS，訂單狀態已變：沒寫入、CRITICAL、500', 'marker-cas', $persist_fail,
 		array_merge($unbound_head, ['query:YS7TLOCAL', $late_mark, 'guard:failure', 'core-refused:timeout', 'marker-cas-mismatch:timeout', 'log:critical', 'http:500']));
-	// 具名的期望變更（主控 CTRL1015 12-04 裁定 J-04(2)）：原本「不查單，CRITICAL、500」。已結束訂單走核心已結束訂單收款通知
+	// 具名的期望變更（12-04 裁定 J-04(2)）：原本「不查單，CRITICAL、500」。已結束訂單走核心已結束訂單收款通知
 	//（同已歸檔），開著的訂單走記錄＋訂單備註。
-	// 具名的期望變更（主控 CTRL1015 12-05 裁定 R5-3，依據同 A-ARCHIVED-CREDIT）：原本 marker-write 之前沒有 core-note、notes-write。
+	// 具名的期望變更（12-05 裁定 R5-3，依據同 A-ARCHIVED-CREDIT）：原本 marker-write 之前沒有 core-note、notes-write。
 	$cell('A-FAILURE-UNBOUND 失敗方向也綁不上、訂單已逾時：查單、交核心 notify_paid_after_close、留記號＋外掛備註、CRITICAL、ACK', 'failure-unbound', $ok_body,
 		$mailed(array_merge($unbound_head, ['query:YS7TLOCAL', 'policy-notify', 'core-note', 'notes-write', 'marker-write:timeout', 'log:critical'], $mail_tail, ['http:200'])),
 		static fn(array $p): bool => $marker_entry('attempt_unbound') === $json($p['marker-write:timeout'][0] ?? '') && $closed_note_ok($p, false) && $mail_ok($p, 'not_notified'));
@@ -1110,10 +1110,10 @@ namespace {
 		array_merge($unbound_head, ['query:YS7TLOCAL', 'core-note', 'late-record:pending', 'notes-write', 'log:critical', 'http:200']),
 		static fn(array $p): bool => $late_entry('attempt_unbound', 'unattributed') === $json($p['late-record:pending'][0] ?? '')
 			&& $note_ok($p, '對不上') && ['attempt_unbound'] === ($p['log:critical'] ?? null));
-	// 具名的期望變更（主控 CTRL1015 12-05 裁定 R5-3）：下面兩格原本 marker-write 之前沒有 core-note、notes-write、也不檢查備註。
+	// 具名的期望變更（12-05 裁定 R5-3）：下面兩格原本 marker-write 之前沒有 core-note、notes-write、也不檢查備註。
 	// A-REFUNDED-DUPLICATE 訂單列沒有值＝判不出退掉的是哪一筆（可能就是這一筆），備註不寫重複付款字樣（CRITICAL 照舊寫重複付款）；
 	// A-CLOSED-OTHER-TRADE 訂單列記著另一筆（只由已付款的 CAS 寫）＝確定重複付款，備註寫「重複付款，請到綠界後台人工退款」與 FIRST-TRADE。
-	// 具名的期望變更（主控 CTRL1015 12-05 第六顆裁定 2／3）：A-REFUNDED-DUPLICATE 原本 log:critical-duplicate。已退款但訂單列沒有記另一筆
+	// 具名的期望變更（12-05 第六顆裁定 2／3）：A-REFUNDED-DUPLICATE 原本 log:critical-duplicate。已退款但訂單列沒有記另一筆
 	// 成功付款＝不確定，CRITICAL 不再寫重複付款。A-CLOSED-OTHER-TRADE 原本是確定重複付款（備註寫重複付款與 FIRST-TRADE、log:critical-duplicate）：
 	// 裁定 2 的確定判準只列已付款／處理中／已完成或已退款，已取消不算，改成不確定（備註只寫事實、CRITICAL 不寫重複付款）；列給終審。
 	$cell('A-REFUNDED-DUPLICATE 已退款訂單、訂單列沒有值：留記號＋外掛備註（不確定），CRITICAL 不寫重複付款，備註接店家信沒寄出的說明，ACK', 'refunded-duplicate', $ok_body,
@@ -1130,7 +1130,7 @@ namespace {
 		static fn(array $p): bool => $marker_entry('attempt_unbound') === $json($p['marker-write:timeout'][0] ?? '') && ! isset($p['notes-write']));
 	$cell('A-R3-UNREADABLE 記號欄位讀不懂：不覆寫、不加外掛備註，CRITICAL、500', 'r3-closed-unreadable', $persist_fail,
 		array_merge($unbound_head, ['query:YS7TLOCAL', $late_mark, 'guard:failure', 'core-refused:timeout', 'marker-aborted', 'log:critical', 'http:500']));
-	// 具名的期望變更（主控 CTRL1015 12-04 裁定 J-04(2)）：原本「不查單、不呼叫核心，CRITICAL、500」。
+	// 具名的期望變更（12-04 裁定 J-04(2)）：原本「不查單、不呼叫核心，CRITICAL、500」。
 	$cell('A-UNSUPPORTED-STATE 訂單狀態既不是待付款也不是已結束（remit_reported）：查單、記錄 unattributed＋訂單備註、CRITICAL、ACK，不呼叫核心', 'unsupported-state', $ok_body,
 		array_merge($unbound_head, ['query:YS7TLOCAL', 'core-note', 'late-record:remit_reported', 'notes-write', 'log:critical', 'http:200']),
 		static fn(array $p): bool => $late_entry('attempt_unbound', 'unattributed') === $json($p['late-record:remit_reported'][0] ?? '')
@@ -1174,7 +1174,7 @@ namespace {
 	$cell('A-ECPG-UNBOUND 站內付訂單（D-0820 P2-2）：照舊零寫入、ACK，不查單', 'ecpg-unbound', $ok_body,
 		['late-probe', 'claim:success', 'log:warning', 'http:200']);
 
-	echo "## CTRL1015 12-05 sixth-commit cells (A-R6)\n";
+	echo "## 12-05 sixth-commit cells (A-R6)\n";
 	// 裁定 4：核心已為這一筆寫過備註（現金道：收款事實＋核心備註＋通知認領）＝外掛只加補充說明，不提示。
 	$cell('A-R6-NOTED 核心以訂單狀態拒絕並自己通知（事實＋備註＋認領）：外掛只加一則補充說明，CRITICAL 不寫重複付款，不接店家信沒寄出的說明，ACK', 'r6-noted', $ok_body,
 		array_merge($unbound_head, ['query:YS7TLOCAL', $late_mark, 'guard:failure', 'core-refused:timeout', 'policy-notify', 'core-paid-after-close', 'core-note', 'notes-write', 'marker-write:timeout', 'log:critical', 'http:200']),
@@ -1197,7 +1197,7 @@ namespace {
 	$cell('A-R6-ALERT-THROWS option 寫入會丟例外也不影響（外掛不再寫後台提示的 option）：外掛完整備註接說明、log:error|not_notified，ACK', 'r6-alert-throws', $ok_body,
 		$mailed(array_merge($unbound_head, ['query:YS7TLOCAL', $late_mark, 'guard:failure', 'core-refused:timeout', 'core-note', 'notes-write', 'marker-write:timeout', 'log:critical'], $mail_tail, ['http:200'])),
 		static fn(array $p): bool => $closed_note_ok($p, false) && $mail_ok($p, 'not_notified'));
-	// 具名的期望變更（主控 CTRL1015 12-05 非作者終審 K-02）：原本「核心當原付款重送、刻意不通知」，事件尾端只有 template-check、不提示。
+	// 具名的期望變更（12-05 非作者終審 K-02）：原本「核心當原付款重送、刻意不通知」，事件尾端只有 template-check、不提示。
 	// 這格的核心沒有 original_payment_recorded()（同 2.67.11～3.0.1），不會刻意不通知：尾端改成 $mail_tail、提示 not_notified。
 	$cell('A-R6-SAME-ROW 已退款、訂單列就是這一筆、核心沒有原付款重送的判斷（舊核心）：外掛完整備註（不確定）接店家信沒寄出的說明（not_notified），ACK', 'r6-same-row', $ok_body,
 		$mailed(array_merge($unbound_head, ['query:YS7TLOCAL', $late_mark, 'guard:failure', 'core-refused:refunded', 'core-note', 'notes-write', 'marker-write:refunded', 'log:critical'], $mail_tail, ['http:200'])),
@@ -1228,7 +1228,7 @@ namespace {
 		$mailed(array_merge($unbound_head, ['query:YS7TLOCAL', $late_mark, 'guard:failure', 'core-refused:timeout', 'core-note', 'cas-conflict', 'core-note', 'notes-write', 'marker-write:timeout', 'log:critical'], $mail_tail, ['http:200'])),
 		static fn(array $p): bool => $closed_note_ok($p, false) && $mail_ok($p, 'not_notified'));
 
-	echo "## CTRL1015 12-05 final-review cells (A-K02)\n";
+	echo "## 12-05 final-review cells (A-K02)\n";
 	/** O-06：核心刻意不通知（原付款的重送）時的外掛備註：寫明是訂單原付款的再次通知、不是另一筆新的款項、不會自動退款，不寫退款或人工處理的指示。 */
 	$replay_note_ok = static function (array $p) use ($json): bool {
 		$notes = $json($p['notes-write'][0] ?? '');
@@ -1241,7 +1241,7 @@ namespace {
 			&& ! str_contains($note, '人工退款') && ! str_contains($note, '核對並人工處理');
 	};
 	$asked = static fn(array $p, string $status): bool => [json_encode([7, $status, 'LOCAL-TRADE-1'])] === ($p['eligibility'] ?? null);
-	// 具名的期望變更（主控 CTRL1015 12-05 K01K02 R2 裁定 (4)）：下面三格原本記 log:critical，原付款重送改記 log:info。
+	// 具名的期望變更（12-05 K01K02 R2 裁定 (4)）：下面三格原本記 log:critical，原付款重送改記 log:info。
 	$cell('A-K02-REPLAY 已退款、訂單列就是這一筆、核心 original_payment_recorded() 為真（核心刻意不通知）：外掛備註寫原付款的再次通知，不查範本、不接店家信沒寄出的說明，log 記 info，ACK', 'k02-replay', $ok_body,
 		array_merge($unbound_head, ['query:YS7TLOCAL', $late_mark, 'guard:failure', 'core-refused:refunded', 'eligibility', 'core-note', 'notes-write', 'marker-write:refunded', 'log:info', 'http:200']),
 		static fn(array $p): bool => $replay_note_ok($p) && $asked($p, 'refunded'));
@@ -1265,7 +1265,7 @@ namespace {
 		$mailed(array_merge($unbound_head, ['query:YS7TLOCAL', $late_mark, 'guard:failure', 'core-refused:refunded', 'core-note', 'notes-write', 'marker-write:refunded', 'log:critical-duplicate'], $mail_tail, ['http:200'])),
 		static fn(array $p): bool => $closed_note_ok($p, true, 'FIRST-TRADE') && $mail_ok($p, 'not_notified'));
 
-	// 主控 CTRL1015 12-05 K01K02 R2 裁定 (4)：原付款重送是核心預期的重送、店家不用做事＝記 info，寫「同一筆付款重送，已確認為原付款，
+	// 12-05 K01K02 R2 裁定 (4)：原付款重送是核心預期的重送、店家不用做事＝記 info，寫「同一筆付款重送，已確認為原付款，
 	// 無需處理」，不記 CRITICAL、不寫人工處理或退款；不確定、確定重複、已付款的可能重複付款照舊 CRITICAL 與人工處理／退款字樣。
 	$lines_of  = static fn(array $r, string $level): array => array_values(array_map(
 		static fn(string $l): string => substr($l, strlen($level) + 1),

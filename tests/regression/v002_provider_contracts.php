@@ -43,7 +43,7 @@ $requiredPluginStrings = [
     'ys_ec_shipping_requester',
     'ys_ec_shipping_carrier_adapter',
     'ys_ec_shipping_provider_labels',
-    // 具名的期望變更（D-0822，主控裁定「ECPay 通知路由解綁」）：原本這裡要 Plugin 原文出現 ys_ec_ecpay_credit／atm／cvs／
+    // 具名的期望變更（D-0822，裁定「ECPay 通知路由解綁」）：原本這裡要 Plugin 原文出現 ys_ec_ecpay_credit／atm／cvs／
     // barcode 四個付款方式 ID，實際只靠 Plugin::REGISTERED_GATEWAY_IDS 撐著（付款回呼路由看「有沒有方式開著」用的手列清單）。
     // 路由改成只看憑證後那份清單移除；閘道本來就由 register_gateways() 照付款型錄逐一註冊，與下面物流同一個理由。
     // 改驗 Plugin 引用付款型錄，四個方式 ID 改到型錄檔驗（見下面 $requiredPaymentCatalogIds）。

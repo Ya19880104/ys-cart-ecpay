@@ -255,7 +255,7 @@ $wpdb->rows = [ $credit_key => '0' ] + $initial;
 $wpdb->writes = [];
 check( 'missing list with a disabled flag renders the credit switch off', ! str_contains( render_page(), 'name="ys_ec_ecpay_credit_enabled" value="1" checked="checked"' ) );
 
-// 整合（v075 B10 移植，CTRL1015-ADDON-ECPAY-INTEG-1206）：付款方式清單損毀只擋付款方式頁；物流頁照常儲存、
+// 整合（v075 B10 移植，付款清單整合）：付款方式清單損毀只擋付款方式頁；物流頁照常儲存、
 // 不碰清單、不留鎖。
 foreach ( [ 'malformed' => [ '{"0":"' . $credit_id . '"}', false ], 'read-error' => [ '["' . $credit_id . '"]', true ] ] as $label => [ $raw, $read_error ] ) {
 	$sender_key = Settings::SENDER_KEYS['name'];

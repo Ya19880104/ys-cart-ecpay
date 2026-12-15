@@ -39,7 +39,7 @@ if (false === $core || !is_file($core . '/ys-cart.php')) {
     exit(2);
 }
 $header = (string) file_get_contents($core . '/ys-cart.php');
-// 主控 1015 RULINGS R-71 第 2 點：閘門原本只收 2.69.14、3.0.0，對 3.0.1 與 3.0.2 線的核心一律 rc 2、一格都沒跑。
+// 決定 R-71 第 2 點：閘門原本只收 2.69.14、3.0.0，對 3.0.1 與 3.0.2 線的核心一律 rc 2、一格都沒跑。
 // 3.0.2 線的核心標頭在發布升號前還是 3.0.1，所以兩個都收；其他版本照舊不跑（rc 2）。下面的斷言一格都沒動。
 if (!preg_match('/^ \* Version: (2\.69\.14|3\.0\.0|3\.0\.1|3\.0\.2)$/m', str_replace("\r\n", "\n", $header), $match)) {
     fwrite(STDERR, "This pair test requires Core 2.69.14, 3.0.0, 3.0.1 or 3.0.2.\n");

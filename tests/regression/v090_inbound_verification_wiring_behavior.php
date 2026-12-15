@@ -275,7 +275,7 @@ namespace YangSheep\YSCartEcpay\Ecpg {
 		public const STATUS_REJECTED = 'rejected';
 		public const STATUS_UNVERIFIED = 'unverified';
 		public const STATUS_FAILED = 'failed';
-		// 整合（d416b9ca，W6 M05／K01）：ReturnURL 的 ACK 判斷與結果頁會用到下面三個狀態與 reports_paid()。
+		// 整合（d416b9ca，M05／K01）：ReturnURL 的 ACK 判斷與結果頁會用到下面三個狀態與 reports_paid()。
 		public const STATUS_PENDING = 'pending';
 		public const STATUS_PAID_AFTER_CLOSE = 'paid-after-close';
 		public const STATUS_RECORDED = 'recorded';

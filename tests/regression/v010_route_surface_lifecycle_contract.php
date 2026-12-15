@@ -32,7 +32,7 @@ $plugin = v010_read('src/Plugin.php');
 $print  = v010_read('src/Api/EcpayPrintController.php');
 $requester = v010_read('src/Shipping/Ecpay/EcpayShippingRequester.php');
 
-// 具名的期望變更（D-0822，主控裁定「ECPay 通知路由解綁」）：原本斷言付款回呼路由要「至少一個付款方式開著」才註冊
+// 具名的期望變更（D-0822，裁定「ECPay 通知路由解綁」）：原本斷言付款回呼路由要「至少一個付款方式開著」才註冊
 // （has_enabled_payment_methods／REGISTERED_GATEWAY_IDS）。方式全關之後，舊單的綠界通知仍要能入帳，改成只看憑證已設；
 // 行為由 v074（註冊矩陣）與 v024 的 route-off 格（handler 入帳、簽章、重送）守，這裡只守原始碼的形狀。
 v010_check(

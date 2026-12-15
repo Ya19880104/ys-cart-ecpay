@@ -774,8 +774,8 @@ namespace {
 		'R18 callback terminalization between hosted check and write wins; no stale handoff survives CAS'
 	);
 
-	// CTRL1015-ECPAY-0514-T1-RCA：綠界 CreatePayment「需 3D 驗證」的官方回應（.claude/skills/ecpay
-	// guides/02-payment-ecpg.md「情境 B」）沒有 OrderInfo.TradeAmt 也沒有 CardInfo，控制器以 null 傳入。
+	// 0.5.14 3D 回應修正：綠界 CreatePayment「需 3D 驗證」的官方回應（綠界 API 指南
+	// 02-payment-ecpg.md「情境 B」）沒有 OrderInfo.TradeAmt 也沒有 CardInfo，控制器以 null 傳入。
 	// 交付檢查此時改用付款嘗試自己記錄的 ecpay_charged_amount；其餘身分、一次性與 CAS 檢查不變。
 	$try_handoff = static function ( string $reported_merchant, string $reported_mtn, ?int $reported_amount ) use ( $gateway, $mtn2, $fingerprint, $claim_nonce, $merchant ): bool {
 		try {
@@ -824,7 +824,7 @@ namespace {
 		'R18c absent provider amount never relaxes merchant or MerchantTradeNo checks; a reported 0 or a missing/non-canonical recorded amount still refuses with no write'
 	);
 
-	// CTRL1015-ECPAY-0514-T1-RCA 續：交付檢查拒絕時，以第 11 個參數（by-ref）回報固定代碼，供 log 只記代碼。
+	// 0.5.14 3D 回應修正 續：交付檢查拒絕時，以第 11 個參數（by-ref）回報固定代碼，供 log 只記代碼。
 	$reason_of = static function ( array $row, string $reported_merchant, string $reported_mtn, ?int $reported_amount, ?string $nonce = null ) use ( $seed, $gateway, $mtn2, $fingerprint, $claim_nonce, $merchant ): array {
 		$db = $seed( $row );
 		$reason = null;

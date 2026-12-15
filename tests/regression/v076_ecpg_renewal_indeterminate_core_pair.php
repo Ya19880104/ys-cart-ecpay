@@ -2,7 +2,7 @@
 /**
  * v076 — 續扣「綠界回結果不明」：production 閘道＋YS_CORE_ROOT 的 production 續約 coordinator 配對（0.5.14）
  *
- * CTRL1015-ECPAY-0514-T1-RCA 續三 P3-5（裁定級代審 CTRL1015-SUB-J-ECPAY-0514-3D-20261121T172639264Z.md:69）：
+ * 0.5.14 3D 回應修正 續三 P3-5（裁定級代審 3D 複核紀錄）：
  * v057 D27 只證明閘道對「RtnCode≠1＋非空 ThreeDURL」回 indeterminate=true、只送一次；核心收到之後
  * 「不標失敗、下一次 reserve 被擋」原本只靠核心自己的測試，兩邊沒有配對。本檔把兩邊接起來跑一格：
  *

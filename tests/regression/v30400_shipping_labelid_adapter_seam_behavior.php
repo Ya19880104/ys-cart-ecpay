@@ -3,7 +3,7 @@
  * TASK031：綠界已存物流單的通知接縫與常駐 adapter。
  * 真 Plugin、真 adapter／型錄；核心管線、開關及 DB 為有限替身（任何 DB 呼叫都會拋出）。
  * 整合無鎖收據後，原 S01～S04（交給 Core 的已驗標籤身分）改由 v087 走真 notify() 與真收據流程核對（I-S2）。
- * 整合 O-2（主控裁定）：R01～R03 在物流憑證已設時跑；R04 核物流憑證全未設時通知路由不註冊。
+ * 整合 O-2（裁定）：R01～R03 在物流憑證已設時跑；R04 核物流憑證全未設時通知路由不註冊。
  * 非作者審 K-1／O-7 補格：R01～R03 呼叫真 register_public_routes()（路由註冊為記錄替身），
  * O7a／O7b 讀真型錄 manifest_methods() 的宣告型別。
  * 用法：php -n -d sys_temp_dir=G:/tmp 本檔 --core=<固定核心匯出> [--root=<外掛根>]
@@ -158,7 +158,7 @@ namespace {
             && count($routes) === count($notify) + count($store));
     }
 
-    // O-2（主控裁定，比照付款 D-0822）：任一物流憑證都沒設時物流通知路由不註冊（驗不了章，路由只會回 400）；
+    // O-2（裁定，比照付款 D-0822）：任一物流憑證都沒設時物流通知路由不註冊（驗不了章，路由只會回 400）；
     // 方式開關照舊不影響通知路由，門市回呼照舊只看有沒有可用方式。
     \YangSheep\YSCartEcpay\Support\Settings::$logistics = false;
     foreach (['none', 'provider', 'capability', 'method', 'all'] as $off) {

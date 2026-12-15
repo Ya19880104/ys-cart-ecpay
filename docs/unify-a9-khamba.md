@@ -67,6 +67,6 @@ git diff d66f941a -- templates/admin/ecpay-settings.php assets/js/admin-settings
 ```
 
 第一條不應有結構 class／行內 style／事件輸出；最後一條應為空。全 repo grep 仍會命中
-舊樣板，這是 FABLE-380 §1.1(4)(c) 要保留的相容路徑，不是 Khamba 分支的豁免清單。
+舊樣板，這是既有規則要保留的相容路徑，不是 Khamba 分支的豁免清單。
 不改核心 Partials，因此本外掛提交不重產核心 A1／T8。核心 P0 的資產與外框契約由其
 自己的提交與兩關負責，本件不冒稱已在正式 P0 或原生站驗收。

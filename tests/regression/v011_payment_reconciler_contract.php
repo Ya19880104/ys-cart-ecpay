@@ -54,10 +54,10 @@ v011_check(
         && str_contains($reconciler, 'self::ECPG_GATEWAY_ID === $gateway_id')
 );
 
-// 具名的期望變更（D-0822，主控裁定「ECPay 通知路由解綁」）：原本斷言對帳器要「有付款方式開著」加憑證才註冊。方式全關
+// 具名的期望變更（D-0822，裁定「ECPay 通知路由解綁」）：原本斷言對帳器要「有付款方式開著」加憑證才註冊。方式全關
 // 之後舊單仍要能由收尾排程對帳，改成只看憑證（行為由 v074 守）。
-// D-0823（修後窄核觀察 N-1）：原本對整個 Plugin.php 找 Settings::has_payment_credentials()，register_public_routes 的同名
-// 字串就能滿足，拿掉對帳器的憑證條件（窄核變異 J4）這格照樣綠。改成只看 register_payment_reconcilers() 的函式本體：
+// D-0823（修後複核觀察 N-1）：原本對整個 Plugin.php 找 Settings::has_payment_credentials()，register_public_routes 的同名
+// 字串就能滿足，拿掉對帳器的憑證條件（複核變異 J4）這格照樣綠。改成只看 register_payment_reconcilers() 的函式本體：
 // 開頭的提早 return 條件要以 ! Settings::has_payment_credentials() 起頭、而且在第一個 $registry->register( 之前，
 // 本體不得出現任何方式或 provider 開關。
 $v011_reconcilers_body = '';

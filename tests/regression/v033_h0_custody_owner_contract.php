@@ -1,6 +1,6 @@
 <?php
 /**
- * FABLE-YS-383／384：兩個外掛共用且逐位元組相同的本地custody owner。
+ * H0-383／384：兩個外掛共用且逐位元組相同的本地custody owner。
  * 核心owner與cross-h0從未建置，manifest明列planned，不宣稱跨repo已驗。
  * 一般回歸採本repo的HEAD；明確source參數仍區分authoring、index、head。
  * H0-Q1丙案：版本三處採標頭、主檔常數、CHANGELOG第一個版號。
@@ -231,7 +231,7 @@ function ys_h0_selector_matches( array $selector, $path ) {
     return false;
 }
 
-/** FABLE-YS-383：只允許已建、屬於目前repo的focused owner；Z只對應具名發版步驟。 */
+/** H0-383：只允許已建、屬於目前repo的focused owner；Z只對應具名發版步驟。 */
 function ys_h0_built_local_owners( array $manifest, $repo, $alias, $source ) {
     $problems = array();
     if ( ! isset( $manifest['repositories'][ $alias ] ) ||
@@ -385,7 +385,7 @@ function ys_h0_release_identity_bytes( $main_bytes, $changes_bytes, $constant ) 
         $versions[0] === $versions[1] && $versions[1] === $versions[2], 'versions' => $versions );
 }
 
-/** 主控H0-Q1丙案：三處為標頭、主檔常數、跳過Unreleased後的第一個版號。 */
+/** H0-Q1丙案：三處為標頭、主檔常數、跳過Unreleased後的第一個版號。 */
 function ys_h0_release_identity( array $manifest, $repo, $alias, $source ) {
     $constants = array( 'shipping' => 'YS_CART_SHIPPING_DATE_VERSION', 'ecpay' => 'YS_CART_ECPAY_VERSION' );
     $main = $manifest['repositories'][ $alias ]['main'] ?? '';
@@ -401,7 +401,7 @@ function ys_h0_release_identity( array $manifest, $repo, $alias, $source ) {
 }
 
 
-/** FABLE-YS-383 §1.3(2)：不載入套件，只核本repo實際bundled版本與逐檔原始bytes。 */
+/** H0-383 §1.3(2)：不載入套件，只核本repo實際bundled版本與逐檔原始bytes。 */
 function ys_h0_bundled_hub_identity( array $manifest, $repo, $alias, $source ) {
     $pin = $manifest['frozen_inputs']['bundled_hub_client'] ?? null;
     if ( ! in_array( $alias, array( 'shipping', 'ecpay' ), true ) || ! is_array( $pin ) ||
@@ -529,7 +529,7 @@ function ys_h0_literal_call_arguments( $bytes, $call_name, $position ) {
     return $found;
 }
 
-/** FABLE-YS-384 §1.2(2)：只讀bundled原始碼，不載入或執行Hub／WordPress回呼。 */
+/** H0-384 §1.2(2)：只讀bundled原始碼，不載入或執行Hub／WordPress回呼。 */
 function ys_h0_hub_core_consumers( $repo, $source ) {
     $prefix = 'vendor/yangsheep/ys-plugin-hub-client/';
     $rest = ys_h0_authority_bytes( $repo, $source, $prefix . 'src/Admin/YSHubRestController.php' );
@@ -662,11 +662,11 @@ if ( is_array( $manifest ) ) {
     }
     ys_h0_check( $rules_ok, 'every owner rule maps to existing focused and final gates' );
 
-    // FABLE-YS-383與CTRL1015 H0-Q1丙案：不把未建關卡或不存在的第三來源當成已通過。
+    // H0-383與H0-Q1丙案：不把未建關卡或不存在的第三來源當成已通過。
     $local_owner_problems = ys_h0_built_local_owners( $manifest, $repo, $alias, $source );
-    ys_h0_check( array() === $local_owner_problems, 'FABLE-383 focused gates have built local owners and finals exclude not_built', implode( ',', $local_owner_problems ) );
+    ys_h0_check( array() === $local_owner_problems, 'H0-383 focused gates have built local owners and finals exclude not_built', implode( ',', $local_owner_problems ) );
     $release_identity = ys_h0_release_identity( $manifest, $repo, $alias, $source );
-    ys_h0_check( $release_identity['ok'], 'FABLE-383 release header constant and first changelog version agree', json_encode( $release_identity, JSON_UNESCAPED_SLASHES ) );
+    ys_h0_check( $release_identity['ok'], 'H0-383 release header constant and first changelog version agree', json_encode( $release_identity, JSON_UNESCAPED_SLASHES ) );
 
     // H0-ID-COMMENT-01：版號仍在標頭及 CHANGELOG，但沒有可執行的版本常數宣告就必須拒收。
     $identity_probe_header = "<?php\n/**\n * Version: 1.2.3\n */\n";
@@ -682,16 +682,16 @@ if ( is_array( $manifest ) ) {
         ys_h0_check( ! $identity_probe['ok'], $identity_probe_label, json_encode( $identity_probe, JSON_UNESCAPED_SLASHES ) );
     }
     $hub_identity = ys_h0_bundled_hub_identity( $manifest, $repo, $alias, $source );
-    ys_h0_check( $hub_identity['ok'], 'FABLE-383 bundled Hub version and raw file manifest match frozen inputs', json_encode( $hub_identity, JSON_UNESCAPED_SLASHES ) );
-    // FABLE-YS-384：版本分工維持2.0.7；新增兩格，不拿舊index結果冒充這兩格已跑。
+    ys_h0_check( $hub_identity['ok'], 'H0-383 bundled Hub version and raw file manifest match frozen inputs', json_encode( $hub_identity, JSON_UNESCAPED_SLASHES ) );
+    // H0-384：版本分工維持2.0.7；新增兩格，不拿舊index結果冒充這兩格已跑。
     $hub_pin = $manifest['frozen_inputs']['bundled_hub_client'] ?? array();
     $full_client_pinned = $hub_identity['ok'] && '2.0.7' === ( $hub_identity['version'] ?? '' ) &&
         '2.0.7' === ( $hub_pin['version'] ?? '' ) && 19 === ( $hub_identity['file_count'] ?? 0 ) &&
         isset( $hub_pin['file_manifest_sha256'], $hub_identity['file_manifest_sha256'] ) &&
         hash_equals( $hub_pin['file_manifest_sha256'], $hub_identity['file_manifest_sha256'] );
-    ys_h0_check( $full_client_pinned, 'FABLE-384 bundled version is literal 2.0.7 and package file manifest is pinned' );
+    ys_h0_check( $full_client_pinned, 'H0-384 bundled version is literal 2.0.7 and package file manifest is pinned' );
     $core_consumers = ys_h0_hub_core_consumers( $repo, $source );
-    ys_h0_check( $core_consumers['ok'], 'FABLE-384 core consumer routes and toolbox menu slug are present', json_encode( $core_consumers, JSON_UNESCAPED_SLASHES ) );
+    ys_h0_check( $core_consumers['ok'], 'H0-384 core consumer routes and toolbox menu slug are present', json_encode( $core_consumers, JSON_UNESCAPED_SLASHES ) );
 
     $owner_covered = false;
     if ( isset( $manifest['path_sets']['h0_evidence'][ $alias ] ) ) {

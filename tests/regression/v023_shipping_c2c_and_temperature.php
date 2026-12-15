@@ -2,7 +2,7 @@
 /**
  * v0.3.0 — 綠界物流：C2C（店到店）、低溫、貨到付款
  *
- * 三個客戶阻斷級缺口（光咖啡 guangcafe.com 實地發現）：
+ * 三個客戶阻斷級缺口（客戶站實地發現）：
  *
  *   1. **只有 B2C subtype**。`UNIMART`／`FAMI`／`HILIFE` 寫死，完全沒有 C2C。
  *      客戶的綠界合約是 C2C（舊 WooCommerce `cvs_type=C2C`、同一組 MerchantID），

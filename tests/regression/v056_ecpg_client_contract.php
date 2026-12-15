@@ -170,7 +170,7 @@ namespace {
 	$assert( 'https://ecpayment-stage.ecpay.com.tw' === EcpgClient::trade_host( true ) && 'https://ecpayment.ecpay.com.tw' === EcpgClient::trade_host( false ), 'D2 trade host follows test_mode' );
 	$assert( 'https://ecpg-stage.ecpay.com.tw/Scripts/sdk-1.0.0.js?t=20210121100116' === EcpgClient::sdk_url( true ) && str_starts_with( EcpgClient::sdk_url( false ), 'https://ecpg.ecpay.com.tw/' ), 'D3 SDK script comes from the matching ecpg host' );
 
-	// CTRL1015-ECPAY-0514-T1-RCA 續二：交給瀏覽器的 3D 驗證網址只接受 https、主機以「.ecpay.com.tw」結尾（要有點號邊界）、
+	// 0.5.14 3D 回應修正 續二：交給瀏覽器的 3D 驗證網址只接受 https、主機以「.ecpay.com.tw」結尾（要有點號邊界）、
 	// 不帶 userinfo、port 只能省略或 443。官方沒寫 3D 頁的主機，所以不寫死主機名；環境區分靠交付檢查的商店代號與環境，
 	// 不靠主機名。
 	$three_d_cases = [

@@ -376,9 +376,9 @@ namespace YangSheep\YSCartEcpay\Payment {
 			self::$authorization['state'] = 'sent';
 			return true;
 		}
-		// CTRL1015-ECPAY-0514-T1-RCA：$reported_amount 為 null＝綠界回應沒帶金額（官方 3D 回應形狀），
+		// 0.5.14 3D 回應修正：$reported_amount 為 null＝綠界回應沒帶金額（官方 3D 回應形狀），
 		// 改用付款嘗試自己記錄的 ecpay_charged_amount；有帶金額時照舊必須與記錄相等。
-		// CTRL1015-ECPAY-0514-T1-RCA 續：拒絕時以 $reason 回報固定代碼；替身一律回 $handoff_reason。
+		// 0.5.14 3D 回應修正 續：拒絕時以 $reason 回報固定代碼；替身一律回 $handoff_reason。
 		public static string $handoff_reason = 'attempt_mismatch';
 		public static function claim_browser_result_handoff( int $order_id, string $gateway_id, string $browser_mtn, string $fingerprint, string $nonce, string $credential_merchant, string $environment, string $reported_merchant, string $reported_mtn, ?int $reported_amount, ?string &$reason = null ): bool {
 			\ys_mark( 'handoff:' . json_encode( [ $order_id, $gateway_id, $browser_mtn, $fingerprint, $nonce, $credential_merchant, $environment, $reported_merchant, $reported_mtn, $reported_amount ] ) );
@@ -453,17 +453,17 @@ namespace {
 	$IV  = 'EkRm7iFT261dpevs';
 	$MTN = 'YSABCDEF1234567890';
 	$AFP = substr( hash( 'sha256', 'fixture|' . $MTN ), 0, 32 );
-	// CTRL1015-ECPAY-0514-T1-RCA 續：3D 網址必須是 https 且主機在綠界官方網域內（夾具是 stage），
+	// 0.5.14 3D 回應修正 續：3D 網址必須是 https 且主機在綠界官方網域內（夾具是 stage），
 	// 原本的 https://3d.example/authorize 夾具改用綠界 stage 網域。
 	$THREE_D_URL = 'https://ecpg-stage.ecpay.com.tw/Fixture/ThreeD/Authorize';
-	// CTRL1015-ECPAY-0514-T1-RCA 續二：主機只要求以「.ecpay.com.tw」結尾（點號邊界），不寫死主機名；
+	// 0.5.14 3D 回應修正 續二：主機只要求以「.ecpay.com.tw」結尾（點號邊界），不寫死主機名；
 	// 夾具憑證是 stage，live 主機或沒列過的子網域也要放行，環境仍由交付檢查的商店代號與環境固定。
 	$ALLOWED_THREE_D_URLS = [
 		'confirm-3d-url-subdomain' => 'https://3ds-acs.ecpay.com.tw/Fixture/ThreeD/Authorize',
 		'confirm-3d-url-live-host' => 'https://ecpg.ecpay.com.tw/Fixture/ThreeD/Authorize',
 	];
-	// CTRL1015-ECPAY-0514-T1-RCA 續四：DEV R2（訂單 987654710、90 元）在 /ecpg/confirm 記 amount_invalid。
-	// 綠界規格 OrderInfo.TradeAmt 型別是 Int（.claude/skills/ecpay/guides/02-payment-ecpg.md:739；:825 範例
+	// 0.5.14 3D 回應修正 續四：DEV R2（訂單 987654710、90 元）在 /ecpg/confirm 記 amount_invalid。
+	// 綠界規格 OrderInfo.TradeAmt 型別是 Int（綠界 API 指南 02-payment-ecpg.md:739；:825 範例
 	// "TradeAmt": 100、:837 CardInfo "Amount": 100）。以下各格的付款嘗試記錄金額都是 90，3D 回應的金額欄位
 	// 換成不同形狀；子程序以 array_replace_recursive 疊到官方 3D 形狀上（值為 null 表示鍵存在、值是 JSON null）。
 	$AMOUNT_CELLS = [
@@ -483,7 +483,7 @@ namespace {
 		'confirm-3d-amount-non-numeric'    => [ 'OrderInfo' => [ 'TradeAmt' => 'NT$90' ] ],
 		'confirm-3d-amount-mismatch'       => [ 'OrderInfo' => [ 'TradeAmt' => 990 ] ],
 		'confirm-3d-amount-both-fields'    => [ 'OrderInfo' => [ 'TradeAmt' => 0 ], 'CardInfo' => [ 'Amount' => 90 ] ],
-		// 續五（主控裁定）：帶通過網址驗證的 ThreeDURL 時，金額 0（int 0 或只含 0 的字串）視同沒回報、跳過這個欄位，
+		// 續五（裁定）：帶通過網址驗證的 ThreeDURL 時，金額 0（int 0 或只含 0 的字串）視同沒回報、跳過這個欄位，
 		// 照 TradeAmt → CardInfo.Amount 的順序往下取；都沒有就改用付款嘗試記錄的金額。字串 "0" 見 B27。
 		'confirm-3d-amount-zero-padded'    => [ 'OrderInfo' => [ 'TradeAmt' => '000' ] ],
 		'confirm-3d-amount-zero-rtn0'      => [ 'RtnCode' => 0, 'RtnMsg' => '請進行 3D 驗證', 'OrderInfo' => [ 'TradeAmt' => 0 ], 'CardInfo' => [ 'Amount' => 0 ] ],
@@ -545,7 +545,7 @@ namespace {
 				break;
 			case 'already-paid':
 				$order->status = 'completed';
-				// 具名的夾具變更（W6 M05）：同 A9，已入帳的同一筆要訂單記著這一筆的 gateway_trade_no。
+				// 具名的夾具變更（M05）：同 A9，已入帳的同一筆要訂單記著這一筆的 gateway_trade_no。
 				$order->gateway_trade_no = '2609101200001234';
 				YSPaymentLifecycleService::$paid_result = [ 'success' => false, 'retryable' => false, 'outcome' => 'rejected', 'from' => 'completed', 'to' => 'processing', 'message' => 'not allowed', 'receipt_id' => '' ];
 				break;
@@ -645,8 +645,8 @@ namespace {
 			case 'confirm-3d-amount-zero-padded':
 			case 'confirm-3d-amount-zero-rtn0':
 			case 'confirm-3d-amount-zero-then-mismatch':
-				// CTRL1015-ECPAY-0514-T1-RCA：綠界 CreatePayment「需 3D 驗證」的官方回應形狀（.claude/skills/ecpay
-				// guides/02-payment-ecpg.md「CreatePayment 成功回應 — 情境 B」）：OrderInfo 只有 MerchantTradeNo，
+				// 0.5.14 3D 回應修正：綠界 CreatePayment「需 3D 驗證」的官方回應形狀（綠界 API 指南
+				// 02-payment-ecpg.md「CreatePayment 成功回應 — 情境 B」）：OrderInfo 只有 MerchantTradeNo，
 				// 沒有 TradeAmt，也沒有 CardInfo。DEV T1（訂單 987654708）走的是 /ecpg/confirm。
 				$three_d = [
 					'RtnCode'    => 1,
@@ -659,7 +659,7 @@ namespace {
 				if ( 'confirm-3d-bad-amount' === $scenario ) {
 					$three_d['OrderInfo']['TradeAmt'] = '0';
 				}
-				// CTRL1015-ECPAY-0514-T1-RCA 續（F2）：ThreeDURL 不是空字串時 RtnCode 可能不是 1（02-payment-ecpg.md:870-871、
+				// 0.5.14 3D 回應修正 續（F2）：ThreeDURL 不是空字串時 RtnCode 可能不是 1（02-payment-ecpg.md:870-871、
 				// 15-troubleshooting.md:455「通常為 0」），仍要走 3D 交付。
 				if ( in_array( $scenario, [ 'confirm-3d-rtn0', 'confirm-3d-rtn0-foreign' ], true ) ) {
 					$three_d['RtnCode'] = 0;
@@ -713,7 +713,7 @@ namespace {
 			case 'confirm-fail-no-3d-absent':
 			case 'confirm-fail-no-3d-empty':
 			case 'confirm-fail-no-3d-blank':
-				// CTRL1015-ECPAY-0514-T1-RCA 續（F2）：沒有 ThreeDURL（不存在、空字串、只有空白）且 RtnCode≠1，照舊判失敗。
+				// 0.5.14 3D 回應修正 續（F2）：沒有 ThreeDURL（不存在、空字串、只有空白）且 RtnCode≠1，照舊判失敗。
 				$fail = $success_data( [ 'RtnCode' => 10100252, 'RtnMsg' => '額度不足' ] );
 				unset( $fail['BindCardID'], $fail['MerchantMemberID'], $fail['IsSameCard'] );
 				if ( 'confirm-fail-no-3d-empty' === $scenario ) {
@@ -879,7 +879,7 @@ namespace {
 		$order = $make_order( 7, 'pending', 90 );
 		$wrong = $success_data( [ 'OrderInfo' => [ 'TradeAmt' => 91 ] ] );
 		$outcome = EcpgSettlement::apply( $order, $wrong, 'ecpg_result' );
-		// 整合（d416b9ca，W6 M05／主控 12-04 裁定）：回報已付款卻綁不上目前付款嘗試時，K01 線改回可重送的 unapplied
+		// 整合（d416b9ca，M05／12-04 裁定）：回報已付款卻綁不上目前付款嘗試時，K01 線改回可重送的 unapplied
 		// （ReturnURL 不 ACK）並另記 CRITICAL；解析線的金額不符診斷照樣先記。A10、A22、A36 期望值由 rejected 改為
 		// unapplied＋兩筆 error（第一筆仍是金額不符）。
 		$mismatch_then_unapplied = static function ( array $outcome ): bool {
@@ -1036,7 +1036,7 @@ namespace {
 
 	$reset();
 	$order = $make_order( 7, 'completed' );
-	// 具名的夾具變更（W6 M05）：「已入帳的同一筆」要訂單真的記著這一筆——原本付款的 CAS 一起寫下的 gateway_trade_no。
+	// 具名的夾具變更（M05）：「已入帳的同一筆」要訂單真的記著這一筆——原本付款的 CAS 一起寫下的 gateway_trade_no。
 	// 原夾具沒有這個欄位，修正後無法證明是同一筆，會回 unapplied；期望值不變。
 	$order->gateway_trade_no = '2609101200001234';
 	YSPaymentLifecycleService::$paid_result = [ 'success' => false, 'retryable' => false, 'outcome' => 'rejected', 'from' => 'completed', 'to' => 'processing', 'message' => 'not allowed', 'receipt_id' => '' ];
@@ -1049,21 +1049,21 @@ namespace {
 	YSPaymentLifecycleService::$paid_result = [ 'success' => false, 'retryable' => false, 'outcome' => 'rejected', 'from' => 'shipping', 'to' => 'processing', 'message' => 'not allowed', 'receipt_id' => '' ];
 	YSPaymentDetailStore::$detail = [];
 	$r = EcpgSettlement::apply( $order, $success_data(), 'ecpg_return' );
-	// 具名的期望變更（W6 M05）：原本斷言 already_paid＋vault failed。沒有這次付款嘗試的收據就不能證明同一筆已入帳，
+	// 具名的期望變更（M05）：原本斷言 already_paid＋vault failed。沒有這次付款嘗試的收據就不能證明同一筆已入帳，
 	// 不得稱 already_paid：改成 unapplied（可重送、不存卡、vault skipped）。夾具同 A9 補上 gateway_trade_no，讓這格只差在收據。
-	// 具名的期望變更（主控 CTRL1015 12-05 裁定 R5-1）：上一行說的 unapplied 改成：訂單列記的就是這一筆、但沒有收據時不准直接當重送，
+	// 具名的期望變更（12-05 裁定 R5-1）：上一行說的 unapplied 改成：訂單列記的就是這一筆、但沒有收據時不准直接當重送，
 	// 先查單；查單核實後在寫入的 CAS 裡做同一筆證明，這份付款明細沒有記交易編號與實付金額，證明不了＝possible_duplicate（付款明細
 	// ecpay_ecpg_late_paid 一筆＋訂單備註），回 recorded（不可重送）。「不得稱 already_paid」「不存卡、不造收據」不變。
 	$late_a9a  = OrderPaymentDetail::$details[42]['ecpay_ecpg_late_paid'] ?? null;
 	$notes_a9a = OrderPaymentDetail::$details[42]['notes'] ?? null;
-	$assert( 'recorded' === $r['status'] && false === $r['retryable'] && 'skipped' === $r['vault'] && [] === YSCreditCard::$created && [] === YSPaymentEffects::$enrolled && is_array( $late_a9a ) && 1 === count( $late_a9a ) && 'possible_duplicate' === ( $late_a9a[0]['kind'] ?? null ) && is_array( $notes_a9a ) && 1 === count( $notes_a9a ), 'A9a fulfilled replay without its original receipt is not a replay: queried, recorded as possible_duplicate with an order note (CTRL1015 12-05 R5-1 named change), never already_paid, never fabricates a provider effect receipt' );
+	$assert( 'recorded' === $r['status'] && false === $r['retryable'] && 'skipped' === $r['vault'] && [] === YSCreditCard::$created && [] === YSPaymentEffects::$enrolled && is_array( $late_a9a ) && 1 === count( $late_a9a ) && 'possible_duplicate' === ( $late_a9a[0]['kind'] ?? null ) && is_array( $notes_a9a ) && 1 === count( $notes_a9a ), 'A9a fulfilled replay without its original receipt is not a replay: queried, recorded as possible_duplicate with an order note (12-05 R5-1 named change), never already_paid, never fabricates a provider effect receipt' );
 
 	$reset();
 	$order = $make_order();
 	$order->status = 'cancelled';
 	YSPaymentLifecycleService::$paid_result = [ 'success' => false, 'retryable' => false, 'outcome' => 'rejected', 'from' => 'cancelled', 'to' => 'processing', 'message' => 'not allowed' ];
 	$r = EcpgSettlement::apply( $order, $success_data(), 'ecpg_return' );
-	// 具名的期望變更（D-0821）：原本斷言 persist_failed（retryable，ReturnURL 回 500 不 ACK）。主控裁定已結束、未付款的
+	// 具名的期望變更（D-0821）：原本斷言 persist_failed（retryable，ReturnURL 回 500 不 ACK）。裁定已結束、未付款的
 	// 狀態（含 cancelled）比照已失敗：查單證實的付款交核心 mark_paid，核心拒絕後外掛留記號、記 CRITICAL、回
 	// paid_after_close（ReturnURL 回 1|OK），不准用 500 讓綠界一直重送。不存卡、訂單不改狀態這兩點不變。
 	$assert( 'paid_after_close' === $r['status'] && false === $r['retryable'] && 'skipped' === $r['vault'] && [] === YSCreditCard::$created && 'cancelled' === $order->status && is_array( OrderPaymentDetail::$details[42]['ecpay_ecpg_paid_after_close'] ?? null ), 'A9b cancelled order plus provider success → paid_after_close (D-0821 named expectation change: ACKed with a durable marker instead of an endless 500), still no card effect' );
@@ -1091,15 +1091,15 @@ namespace {
 	$reset();
 	$order = $make_order();
 	$r     = EcpgSettlement::apply( $order, $success_data( [ 'OrderInfo' => [ 'TradeAmt' => 990 ], 'CardInfo' => [ 'Amount' => 990 ] ] ), 'ecpg_return' );
-	// 具名的期望變更（W6 M05）：原本斷言 rejected、1 筆 error log。回報已付款卻綁不上目前付款嘗試，不是業務拒絕：
+	// 具名的期望變更（M05）：原本斷言 rejected、1 筆 error log。回報已付款卻綁不上目前付款嘗試，不是業務拒絕：
 	// 改成 unapplied（可重送），error log 是原本那筆金額不符加上一筆 CRITICAL（共 2 筆）。不呼叫生命週期不變。
-	$assert( 'unapplied' === $r['status'] && true === $r['retryable'] && [] === YSPaymentLifecycleService::$calls && 2 === count( array_filter( YSLogger::$entries, static fn ( array $e ): bool => 'error' === $e[0] ) ), 'A14 amount ≠ charged amount → unapplied (W6 M05 named change) with the amount error log and a CRITICAL' );
+	$assert( 'unapplied' === $r['status'] && true === $r['retryable'] && [] === YSPaymentLifecycleService::$calls && 2 === count( array_filter( YSLogger::$entries, static fn ( array $e ): bool => 'error' === $e[0] ) ), 'A14 amount ≠ charged amount → unapplied (M05 named change) with the amount error log and a CRITICAL' );
 
 	$reset();
 	$order = $make_order();
 	$r     = EcpgSettlement::apply( $order, $success_data( [ 'OrderInfo' => [ 'TradeNo' => '' ] ] ), 'ecpg_return' );
-	// 具名的期望變更（W6 M05）：原本斷言 rejected。沒帶 TradeNo 的已付款結果無法記帳，也不是業務拒絕：改成 unapplied（可重送）。
-	$assert( 'unapplied' === $r['status'] && true === $r['retryable'] && [] === YSPaymentLifecycleService::$calls, 'A15 empty TradeNo → unapplied (W6 M05 named change; an identifier is not optional)' );
+	// 具名的期望變更（M05）：原本斷言 rejected。沒帶 TradeNo 的已付款結果無法記帳，也不是業務拒絕：改成 unapplied（可重送）。
+	$assert( 'unapplied' === $r['status'] && true === $r['retryable'] && [] === YSPaymentLifecycleService::$calls, 'A15 empty TradeNo → unapplied (M05 named change; an identifier is not optional)' );
 
 	$reset();
 	$order = $make_order();
@@ -1172,9 +1172,9 @@ namespace {
 	$res = $run( 'bad-key' );
 	$assert( '0|Invalid Payload' === $res['stdout'] && [ '400' ] === $res['status'] && [] === $res['paid'], 'B5 payload encrypted with another key → 400' );
 	$res = $run( 'amount-mismatch' );
-	// 具名的期望變更（W6 M05）：原本斷言 1|OK（rejected 照樣 ACK）、1 筆 error。綠界回報已付款、卻沒有記到這張訂單，
+	// 具名的期望變更（M05）：原本斷言 1|OK（rejected 照樣 ACK）、1 筆 error。綠界回報已付款、卻沒有記到這張訂單，
 	// ACK 之後綠界不再重送，這筆款就沒人知道：改成 500 不 ACK，error 是金額不符加上一筆 CRITICAL（共 2 筆）。
-	$assert( '0|Payment Not Applied' === $res['stdout'] && [ '500' ] === $res['status'] && [] === $res['paid'] && [] === $res['vault'] && 2 === count( $res['errors'] ), 'B6 amount mismatch → not applied, not ACKed (W6 M05 named change: 500 so ECPay resends), error logged' );
+	$assert( '0|Payment Not Applied' === $res['stdout'] && [ '500' ] === $res['status'] && [] === $res['paid'] && [] === $res['vault'] && 2 === count( $res['errors'] ), 'B6 amount mismatch → not applied, not ACKed (M05 named change: 500 so ECPay resends), error logged' );
 	$res = $run( 'already-paid' );
 	$assert( '1|OK' === $res['stdout'] && [ '200' ] === $res['status'] && 1 === count( $res['vault'] ), 'B7 fulfilled duplicate → recover original receipt, finish vault, ACK' );
 	$res = $run( 'lifecycle-retryable' );
@@ -1241,7 +1241,7 @@ namespace {
 		&& in_array( 'owner_identity:{"merchant_id":"3002607","environment":"stage"}', $owner_identities, true ),
 		'B24 post-provider owner check uses the verified response credential snapshot after settings rotate'
 	);
-	// CTRL1015-ECPAY-0514-T1-RCA：官方 3D 回應不帶金額時，控制器以 null 表示「沒回報」交給交付檢查
+	// 0.5.14 3D 回應修正：官方 3D 回應不帶金額時，控制器以 null 表示「沒回報」交給交付檢查
 	// （由付款嘗試記錄的金額比對），不能壓成 0；有帶但不是正整數的金額照舊拒絕。
 	$handoff_args_of = static function ( array $res ): array {
 		$handoffs = array_values( array_filter( $res['lines'], static fn ( string $l ): bool => str_starts_with( $l, 'handoff:' ) ) );
@@ -1262,7 +1262,7 @@ namespace {
 			$official_label . ' official 3D-shape response (no TradeAmt, no CardInfo) via ' . $official_scenario . ' hands the 3D URL to the browser; the absent amount reaches the handoff CAS as null, not 0'
 		);
 	}
-	// 續五（主控裁定，改寫原本 B27 的期待）：要求 3D 的回應尚未授權，金額本來就不是結果；帶通過網址驗證的
+	// 續五（裁定，改寫原本 B27 的期待）：要求 3D 的回應尚未授權，金額本來就不是結果；帶通過網址驗證的
 	// ThreeDURL 時 TradeAmt "0" 視同沒回報，交付檢查改用付款嘗試記錄的金額。最後入帳照舊由
 	// ReturnURL／OrderResultURL 查單核金額。原本這格期待 202 pending、交付檢查收到 0。
 	$res  = $run( 'confirm-3d-bad-amount' );
@@ -1280,7 +1280,7 @@ namespace {
 		'B27 a 3D response with a validated ThreeDURL and TradeAmt "0" treats the amount as not reported: the handoff CAS gets null (recorded amount) and the 3D URL is handed to the browser, no lifecycle write'
 	);
 
-	// CTRL1015-ECPAY-0514-T1-RCA 續（F2＋網址驗證＋診斷代碼）。
+	// 0.5.14 3D 回應修正 續（F2＋網址驗證＋診斷代碼）。
 	$warnings_of = static function ( array $res ): array {
 		$out = [];
 		foreach ( $res['lines'] as $line ) {
@@ -1377,7 +1377,7 @@ namespace {
 		&& [ 'order_id' => 42, 'source' => 'ecpg_charge_saved', 'reason' => 'attempt_mismatch' ] === ( $handoff_logs[0][1] ?? null ),
 		'B31 a refused atomic handoff logs only order_id, source and the fixed reason code reported by the handoff check'
 	);
-	// CTRL1015-ECPAY-0514-T1-RCA 續四：3D 回應的金額形狀（付款嘗試記錄金額 90）。官方型別 Int：int 與
+	// 0.5.14 3D 回應修正 續四：3D 回應的金額形狀（付款嘗試記錄金額 90）。官方型別 Int：int 與
 	// 只含數字的字串（值大於 0）和記錄金額比對後交付；值是 JSON null 與欄位不存在同義（改用記錄金額），
 	// TradeAmt 是 null 時照 TradeAmt → CardInfo.Amount 的順序取 CardInfo.Amount。
 	$handoff_logs_of = static function ( array $res ) use ( $warnings_of ): array {
@@ -1389,7 +1389,7 @@ namespace {
 		// 整合（27db9384，R3 裁定）：帶前導 0 的 "090" 改由 EcpayAmount::from_wire() 拒絕，移到 B34（amount_invalid）。
 		'confirm-3d-amount-null'          => null,
 		'confirm-3d-amount-card-fallback' => 90,
-		// 續五（主控裁定）：帶通過網址驗證的 ThreeDURL 時，金額 0 視同沒回報（原本在 B34 期待 amount_invalid）。
+		// 續五（裁定）：帶通過網址驗證的 ThreeDURL 時，金額 0 視同沒回報（原本在 B34 期待 amount_invalid）。
 		'confirm-3d-amount-zero-int'      => null,
 		'confirm-3d-amount-zero-padded'   => null,
 		'confirm-3d-amount-zero-rtn0'     => null,

@@ -1,6 +1,6 @@
 <?php
 /**
- * 方式狀態走核心條件寫入（CTRL1015-ADDON-ECPAY-INTEG-1206；核心 3.0.4 RMW-FIX 審件 O-1）。
+ * 方式狀態走核心條件寫入（付款清單整合；核心 3.0.4 RMW-FIX 審件 O-1）。
  *
  * 用法：php v092_ecpay_methods_state_core_cas.php <core-root>
  * 核心要有 YSProviderLifecycleState::mutate_methods_state()（12d8c728 起）。載入核心真的 YSProviderLifecycleState，

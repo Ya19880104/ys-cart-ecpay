@@ -285,7 +285,7 @@ namespace {
 	$assert( isset( EcpayPaymentCatalog::admin_rows()['ecpg_credit'] ), 'A7 admin rows include the ECPG switch' );
 
 	$plugin_src = (string) file_get_contents( $root . '/src/Plugin.php' );
-	// 具名的期望變更（D-0822，主控裁定「ECPay 通知路由解綁」）：A8 原本斷言 REGISTERED_GATEWAY_IDS 等於型錄（付款回呼
+	// 具名的期望變更（D-0822，裁定「ECPay 通知路由解綁」）：A8 原本斷言 REGISTERED_GATEWAY_IDS 等於型錄（付款回呼
 	// 路由在任一方式開著時註冊）。回呼路由改成只看憑證，這份手列清單沒有用途而移除；A8 改守「不再有手列清單、
 	// 回呼路由不看方式」。A9 原本斷言 ECPG 六條路一起綁方式；改成付款頁與建立付款四條綁方式、兩條回呼看憑證。
 	// 行為由 v074 守。
@@ -562,8 +562,8 @@ namespace {
 	$r = $gateway->process_token_charge( 9, 1290.0 );
 	$assert( 'rejected_terminal' === ( $r['outcome'] ?? '' ), 'D26 dispatch order missing → rejected' );
 
-	// CTRL1015-ECPAY-0514-T1-RCA 續二（F3）：續扣送 Need3D=0，綠界仍回非空 ThreeDURL 時 RtnCode 可能不是 1
-	// （.claude/skills/ecpay/guides/02-payment-ecpg.md:870-871、15-troubleshooting.md:455），這不是拒付證據。
+	// 0.5.14 3D 回應修正 續二（F3）：續扣送 Need3D=0，綠界仍回非空 ThreeDURL 時 RtnCode 可能不是 1
+	// （綠界 API 指南 02-payment-ecpg.md:870-871、15-troubleshooting.md:455），這不是拒付證據。
 	// 必須回結果不明（indeterminate=true）：核心 coordinator 只在 indeterminate=false 時走 mark_failed，
 	// indeterminate=true 時標 dispatch indeterminate、不開新扣款，等回呼或對帳收斂。
 	$f3_three_d_url = 'https://ecpg-stage.ecpay.com.tw/Fixture/ThreeD/Authorize';

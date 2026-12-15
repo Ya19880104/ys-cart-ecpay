@@ -24,7 +24,7 @@
  *      清單的舊核心，走外掛的備援清單）。查單證實的付款一律 paid_after_close、ReturnURL 回 1|OK；訂單之前已有另一筆
  *      付款（已退款，或已存的 TradeNo 不同）時 CRITICAL 寫明重複付款。已存 TradeNo 等於回呼的（審件 P3-11）＝當初
  *      那筆付款重送：不查單、不交核心、不記 CRITICAL，回 already_paid（P15 是具名的期望變更）。
- *   R. D-0822（裁定 CTRL1015-SUB-ECPAY-H4-JUDGE-NARROW-20261121T060136199Z 第 6 節；格名加前綴避免和上面撞名）：
+ *   R. D-0822（裁定 H4 複核 第 6 節；格名加前綴避免和上面撞名）：
  *      - FA1／FA2（F-A）：狀態集是「外掛備援併入核心清單」，不是用核心清單取代。子程序帶 --published-core 模擬 2.69.9～
  *        3.0.1 的核心清單（五個，沒有 refunded）：refunded 訂單重送當初那筆付款仍回 already_paid、不查單；refunded 訂單
  *        收到另一筆查單證實的付款仍走 paid_after_close、CRITICAL 寫明重複付款、ReturnURL 回 1|OK。
@@ -34,20 +34,20 @@
  *        （派送沒收尾的 failed＋已存 TradeNo，現實裡不存在）刪掉，改由這三格守。
  *      - N7a～N7c：子程序帶 --n7-core 模擬核心清單混進待付款與已付款狀態（pending、offline_payment、processing），外掛
  *        照樣排除；待付款單不會被退回失敗方向的 claim 而查單入帳，已付款單的存卡不會被重送短路跳過。
- *   S. D-0823（修後窄核 CTRL1015-SUB-ECPAY-H4-JUDGE-NARROW2-20261121T122926785Z 觀察 N-2）：
+ *   S. D-0823（修後複核 H4 第二次複核 觀察 N-2）：
  *      - FA3：子程序帶 --old-core（2.67.11～2.69.8，沒有核心清單），refunded 訂單收到另一筆查單證實的付款。refunded 只有
  *        外掛的備援清單有，這格證明舊核心上照樣走 paid_after_close、CRITICAL 寫明重複付款、ReturnURL 回 1|OK。
- *   T. 主控 CTRL1015 12-04 裁定（站內付 success_not_applied() 的已歸檔／重複付款；依據：使用者 12-04 重複付款定案「訂單保留
+ *   T. 12-04 裁定（站內付 success_not_applied() 的已歸檔／重複付款；依據：使用者 12-04 重複付款定案「訂單保留
  *      兩筆收款備註，通知店家檢查並退款，不自動退款」）：N9 格。已歸檔付款嘗試回報已付款時，要查單的來源先查單；查單不明、
  *      未付款、交易未成立或狀態無法判定＝unverified，查單不符＝unapplied，都不寫；查單核實才在付款明細記錄並加訂單備註
  *      （本檔的核心替身沒有 with_note()，走外掛照 payment_detail.notes 形狀附加的那條）；寫不進去＝persist_failed。ReturnURL
  *      對應 1|OK 與 HTTP 500。替身多一個 $historical（預設 false，本檔原有的格不受影響、也沒有改）。
  *
  * 期望值全部手寫。controller 會 exit，所以 G 與 E 的查單能力形狀各開一個子程序。
- *   主控 CTRL1015 12-05 第六顆裁定 2／3（具名的期望變更）：已結束訂單的 CRITICAL 只在確定重複付款時寫重複付款（站內付已退款要訂單列與
+ *   12-05 第六顆裁定 2／3（具名的期望變更）：已結束訂單的 CRITICAL 只在確定重複付款時寫重複付款（站內付已退款要訂單列與
  *   付款明細都記另一筆；已取消不算）。Q3、FA2／FA3 的夾具補付款明細記另一筆（斷言不變）；Q4（已取消）、FA2b（已退款、沒有已存 TradeNo）
  *   改成 CRITICAL 不寫重複付款。
- *   主控 CTRL1015 12-05 非作者終審 K-01（具名的夾具變更，斷言不變）：站內付已退款的確定重複付款還要付款明細是綠界回報付款成功的形狀
+ *   12-05 非作者終審 K-01（具名的夾具變更，斷言不變）：站內付已退款的確定重複付款還要付款明細是綠界回報付款成功的形狀
  *   （被拒的續約扣款、人工收款登記不算）。Q3、FA2／FA3 的付款明細補上付清那一筆的成功欄位（trade_status '1'、response_code '1'、
  *   payment_type credit_card、paid_amount）。
  *
@@ -135,7 +135,7 @@ namespace {
 		if ( 'race_paid' === $mode && isset( \YangSheep\Ecommerce\Models\YSOrder::$orders[42] ) ) {
 			// 收尾排程在我們查單的同時已經以核心 CAS 把訂單推成 processing。
 			\YangSheep\Ecommerce\Models\YSOrder::$orders[42]->status = 'processing';
-			// 具名的夾具變更（W6 M05）：核心收尾排程（cron_payment_reconcile）的已付款 CAS 會把查單 DTO 的交易編號併進付款明細
+			// 具名的夾具變更（M05）：核心收尾排程（cron_payment_reconcile）的已付款 CAS 會把查單 DTO 的交易編號併進付款明細
 			// （不寫訂單列的 gateway_trade_no）。原替身只改狀態，修正後無法證明是同一筆已入帳；補上這一步，C2 的期望值不變。
 			\YangSheep\Ecommerce\Services\Payment\YSPaymentDetailStore::$detail['trade_no']         = V071_TRADE_NO;
 			\YangSheep\Ecommerce\Services\Payment\YSPaymentDetailStore::$detail['gateway_trade_no'] = V071_TRADE_NO;
@@ -398,7 +398,7 @@ namespace YangSheep\YSCartEcpay\Payment {
 		public const ACTION_FAILURE = 'failure';
 		public static array $claims = [];
 		public static string $terminal = '';
-		/** 主控 12-04（N9）：這份回呼屬於已歸檔的付款嘗試。 */
+		/** 12-04（N9）：這份回呼屬於已歸檔的付款嘗試。 */
 		public static bool $historical = false;
 		public static function identity_is_discoverable( array $detail, string $mtn ): bool {
 			return hash_equals( (string) ( $detail['ecpay_merchant_trade_no'] ?? '' ), $mtn );
@@ -534,7 +534,7 @@ namespace {
 		ys_mark( 'core:' . ( class_exists( \YangSheep\Ecommerce\Services\Payment\YSPaymentSettlementPolicy::class, false ) ? implode( ',', \YangSheep\Ecommerce\Services\Payment\YSPaymentSettlementPolicy::CLOSED_UNPAID_STATUSES ) : 'absent' ) );
 		register_shutdown_function( static function (): void {
 			ys_mark( 'end-marker:' . json_encode( OrderPaymentDetail::$details[42]['ecpay_ecpg_paid_after_close'] ?? null ) );
-			// 主控 12-04（N9）：結束時「沒有套用到訂單的付款」記錄。
+			// 12-04（N9）：結束時「沒有套用到訂單的付款」記錄。
 			ys_mark( 'end-late:' . json_encode( OrderPaymentDetail::$details[42]['ecpay_ecpg_late_paid'] ?? null ) );
 		} );
 		switch ( $scenario ) {
@@ -622,11 +622,11 @@ namespace {
 				$order->gateway_trade_no       = 'return-refunded-other-trade' === $scenario ? '2609101299990000' : '';
 				EcpayPaymentAttempt::$terminal = 'return-refunded-other-trade' === $scenario ? 'success' : '';
 				if ( 'return-refunded-other-trade' === $scenario ) {
-					// 主控 12-05 第六顆裁定 2：站內付已退款訂單要訂單列與付款明細都記另一筆才算確定重複付款（續約扣款被拒的列不算）。
+					// 12-05 第六顆裁定 2：站內付已退款訂單要訂單列與付款明細都記另一筆才算確定重複付款（續約扣款被拒的列不算）。
 					// 具名的夾具變更：付款明細補記付清的那一筆（另一筆），FA2／FA3 的斷言（CRITICAL 寫重複付款）不變。
 					YSPaymentDetailStore::$detail['trade_no']         = '2609101299990000';
 					YSPaymentDetailStore::$detail['gateway_trade_no'] = '2609101299990000';
-					// 具名的夾具變更（主控 CTRL1015 12-05 非作者終審 K-01）：付清那一筆的成功欄位。
+					// 具名的夾具變更（12-05 非作者終審 K-01）：付清那一筆的成功欄位。
 					YSPaymentDetailStore::$detail = array_merge( YSPaymentDetailStore::$detail, [ 'trade_status' => '1', 'response_code' => '1', 'payment_type' => 'credit_card', 'paid_amount' => 1290.0 ] );
 				}
 				( new EcpgPaymentController() )->return_notify( new WP_REST_Request( [], $envelope( $success() ) ) );
@@ -659,14 +659,14 @@ namespace {
 				ys_mark( 'claims:' . implode( ',', EcpayPaymentAttempt::$claims ) );
 				ys_mark( 'marker:' . json_encode( OrderPaymentDetail::$details[42]['ecpay_ecpg_paid_after_close'] ?? null ) );
 				exit( 0 );
-			// 主控 CTRL1015 12-04 裁定 J-04(1)：派送已結算成失敗、訂單還在待付款時的晚到成功回呼（ReturnURL）。
+			// 12-04 裁定 J-04(1)：派送已結算成失敗、訂單還在待付款時的晚到成功回呼（ReturnURL）。
 			case 'return-pending-closed-dispatch':
 			case 'return-pending-closed-dispatch-unpaid':
 				$reset( 'return-pending-closed-dispatch' === $scenario ? 'paid' : 'unpaid', 'pending' );
 				EcpayPaymentAttempt::$terminal = 'failed';
 				( new EcpgPaymentController() )->return_notify( new WP_REST_Request( [], $envelope( $success() ) ) );
 				exit( 97 );
-			// 主控 CTRL1015 12-04 裁定（N9）：已歸檔付款嘗試回報已付款（ReturnURL）。
+			// 12-04 裁定（N9）：已歸檔付款嘗試回報已付款（ReturnURL）。
 			case 'return-archived-paid':
 			case 'return-archived-timeout':
 			case 'return-archived-write-fails':
@@ -757,9 +757,9 @@ namespace {
 	foreach ( [ 'amount' => 'A5 query amount ≠ charged amount', 'mtn' => 'A6 query MerchantTradeNo differs', 'merchant' => 'A7 query MerchantID differs', 'trade_no' => 'A8 query TradeNo differs from the callback' ] as $mode => $label ) {
 		$order = $reset( $mode );
 		$r = EcpgSettlement::apply( $order, $success(), 'ecpg_return' );
-		// 具名的期望變更（W6 M05）：原本斷言 rejected（ReturnURL 照樣 ACK）。回報已付款、查單卻不符，不是業務拒絕：
+		// 具名的期望變更（M05）：原本斷言 rejected（ReturnURL 照樣 ACK）。回報已付款、查單卻不符，不是業務拒絕：
 		// 改成 unapplied（可重送）。不轉移、不存卡、訂單仍 pending、記 warning 不變。
-		$assert( 'unapplied' === $r['status'] && true === $r['retryable'] && [] === YSPaymentLifecycleService::$calls && [] === YSCreditCard::$created && 'pending' === $order->status && $warnings() >= 1, $label . ' → not marked paid (W6 M05 named change: unapplied, retryable), no vault, warning logged', [ $r, YSPaymentLifecycleService::$calls, YSLogger::$entries ] );
+		$assert( 'unapplied' === $r['status'] && true === $r['retryable'] && [] === YSPaymentLifecycleService::$calls && [] === YSCreditCard::$created && 'pending' === $order->status && $warnings() >= 1, $label . ' → not marked paid (M05 named change: unapplied, retryable), no vault, warning logged', [ $r, YSPaymentLifecycleService::$calls, YSLogger::$entries ] );
 		$keep_logs();
 	}
 
@@ -908,9 +908,9 @@ namespace {
 	$order = $reset( 'amount', 'failed' );
 	EcpayPaymentAttempt::$terminal = 'failed';
 	$r = EcpgSettlement::apply( $order, $success(), 'ecpg_return' );
-	// 具名的期望變更（W6 M05）：原本斷言 rejected。已結束訂單收到回報已付款的回呼、查單金額不符：沒有記到這張訂單，
+	// 具名的期望變更（M05）：原本斷言 rejected。已結束訂單收到回報已付款的回呼、查單金額不符：沒有記到這張訂單，
 	// 改成 unapplied（可重送，ReturnURL 不 ACK）。查一次單、不轉移、不留記號不變。
-	$assert( 'unapplied' === $r['status'] && true === $r['retryable'] && [ $QUERY_URL ] === $query_urls() && [] === YSPaymentLifecycleService::$calls && null === $marker_of(), 'P12 failed order + success callback + query amount mismatch → unapplied (W6 M05 named change), nothing recorded', [ $r, $marker_of() ] );
+	$assert( 'unapplied' === $r['status'] && true === $r['retryable'] && [ $QUERY_URL ] === $query_urls() && [] === YSPaymentLifecycleService::$calls && null === $marker_of(), 'P12 failed order + success callback + query amount mismatch → unapplied (M05 named change), nothing recorded', [ $r, $marker_of() ] );
 	$keep_logs();
 
 	$order = $reset( 'paid', 'timeout' );
@@ -999,7 +999,7 @@ namespace {
 	}
 
 	// 訂單之前已經有一筆付款（已退款；或已存另一個 TradeNo）又收到查單證實的付款＝重複付款，CRITICAL 要寫明。
-	// 主控 CTRL1015 12-05 第六顆裁定 2／3（具名的期望變更）：確定重複付款＝已付款／處理中／已完成，或已退款而記的是別筆（站內付要訂單列與
+	// 12-05 第六顆裁定 2／3（具名的期望變更）：確定重複付款＝已付款／處理中／已完成，或已退款而記的是別筆（站內付要訂單列與
 	// 付款明細都記別筆，續約扣款被拒的列不算）；已取消不算。Q3 夾具補付款明細記另一筆，斷言不變；Q4（已取消）原本斷言 CRITICAL 寫重複付款，
 	// 改成不寫。
 	foreach ( [ 'refunded' => [ 'Q3 refunded order + a different TradeNo (row and detail)', true ], 'cancelled' => [ 'Q4 cancelled-after-paid order + a different TradeNo (named change: not a certain duplicate)', false ] ] as $status => [ $label, $duplicate ] ) {
@@ -1007,7 +1007,7 @@ namespace {
 		$order->gateway_trade_no       = '2609101299990000';
 		YSPaymentDetailStore::$detail['trade_no']         = '2609101299990000';
 		YSPaymentDetailStore::$detail['gateway_trade_no'] = '2609101299990000';
-		// 具名的夾具變更（主控 CTRL1015 12-05 非作者終審 K-01）：付清那一筆的成功欄位。
+		// 具名的夾具變更（12-05 非作者終審 K-01）：付清那一筆的成功欄位。
 		YSPaymentDetailStore::$detail = array_merge( YSPaymentDetailStore::$detail, [ 'trade_status' => '1', 'response_code' => '1', 'payment_type' => 'credit_card', 'paid_amount' => 1290.0 ] );
 		EcpayPaymentAttempt::$terminal = 'success';
 		$r      = EcpgSettlement::apply( $order, $success(), 'ecpg_return' );
@@ -1041,7 +1041,7 @@ namespace {
 	$assert( [ $published ] === $res['core'] && '1|OK' === $res['stdout'] && [ '200' ] === $res['status'] && [] === $res['query'] && [] === $res['lifecycle'] && [] === $criticals_of( $res ) && [ 'null' ] === $res['end_marker'] && '' === $res['stderr'], 'FA1 published Core list (no refunded): refunded order replaying its original payment (dispatch terminal success, stored TradeNo equal) via ReturnURL → 1|OK, no query, no core call, no CRITICAL', [ $res['core'], $res['stdout'], $res['status'], $res['query'], $res['lifecycle'], $res['logs'], substr( $res['stderr'], 0, 200 ) ] );
 	$res = $run( 'result-closed-replay', false, 'published' );
 	$assert( [ $published ] === $res['core'] && [ 'https://shop.invalid/thankyou/?order=42&key=key-42' ] === $res['redirect'] && [] === $res['query'] && [] === $res['lifecycle'] && [] === $criticals_of( $res ) && '' === $res['stderr'], 'FA1r published Core list: the same replay via OrderResultURL → order page, no query, no core call, no CRITICAL', [ $res['core'], $res['redirect'], $res['query'], $res['lifecycle'], $res['logs'], substr( $res['stdout'], 0, 200 ), substr( $res['stderr'], 0, 200 ) ] );
-	// 主控 CTRL1015 12-05 第六顆裁定 2／3（具名的期望變更）：FA2b（已退款、沒有已存 TradeNo）原本斷言 CRITICAL 寫重複付款；判不出退掉的是
+	// 12-05 第六顆裁定 2／3（具名的期望變更）：FA2b（已退款、沒有已存 TradeNo）原本斷言 CRITICAL 寫重複付款；判不出退掉的是
 	// 哪一筆，不算確定重複，改成不寫。FA2 的夾具補付款明細記另一筆（見子程序），斷言不變。
 	foreach ( [ 'return-refunded-other-trade' => [ 'FA2 published Core list: refunded order (stored a different TradeNo, dispatch terminal success)', true ], 'return-refunded-no-trade' => [ 'FA2b published Core list: refunded order with no stored TradeNo (no dispatch record; named change: not a certain duplicate)', false ] ] as $scenario => [ $label, $duplicate ] ) {
 		$res    = $run( $scenario, false, 'published' );
@@ -1074,19 +1074,19 @@ namespace {
 	$assert( 0 === $res['exit'] && '' === $res['stderr'] && [ 'cancelled,failed,timeout,abnormal,trash,refunded,pending,offline_payment,processing' ] === $res['core'] && [ 'abnormal', 'cancelled', 'failed', 'refunded', 'timeout', 'trash' ] === $sorted_states && [] === array_intersect( [ 'pending', 'offline_payment', 'processing' ], $states ), 'N7a Core list carrying pending/offline_payment/processing → the resolved closed-unpaid set still excludes all three', [ $res['exit'], substr( $res['stderr'], 0, 300 ), $res['core'], $states ] );
 	$res    = $run( 'n7-pending-closed-dispatch', false, 'n7' );
 	$result = json_decode( (string) ( $res['result'][0] ?? '' ), true );
-	// 具名的期望變更（W6 M05）：原本斷言 rejected。回報已付款卻綁不上目前付款嘗試，改成 unapplied（可重送）。
-	// 具名的期望變更（主控 CTRL1015 12-04 裁定 J-04(1)，依使用者 12-04 原則「晚到的成功付款要繼續流程」）：原本斷言
+	// 具名的期望變更（M05）：原本斷言 rejected。回報已付款卻綁不上目前付款嘗試，改成 unapplied（可重送）。
+	// 具名的期望變更（12-04 裁定 J-04(1)，依使用者 12-04 原則「晚到的成功付款要繼續流程」）：原本斷言
 	// 「不查單、不呼叫生命週期、訂單仍 pending（不借失敗方向的 claim）」。派送被核心結算成失敗、訂單還在待付款時，
 	// 成功回呼改用失敗方向的 claim 確認歸屬，先向綠界查單核實已付款，再交核心 mark_paid（guard 用同一個 claim），
 	// 訂單推成已付款、流程繼續；與 AIO 一般綠界通知（EcpayLatePaidNotify）同一套。這一格原本要守的「核心清單混進
 	// pending 時不把待付款訂單當成已結束」照樣守：沒有 paid_after_close 記號、不是 paid_after_close 結果。
 	$n7_marker = json_decode( (string) ( $res['marker'][0] ?? 'false' ), true );
-	$assert( 0 === $res['exit'] && '' === $res['stderr'] && 'paid' === ( $result['status'] ?? '' ) && 1 === count( $res['query'] ) && [ '1' ] === $res['calls'] && [ 'processing' ] === $res['order'] && [ 'success,failure' ] === $res['claims'] && null === $n7_marker, 'N7b n7 Core list: pending order whose dispatch closed as failed + success callback → borrows the failure claim, queries once, core mark_paid → paid (named change: CTRL1015 J-04(1) ruling, late paid continues the flow); still not treated as closed (no paid_after_close marker)', [ $res['exit'], substr( $res['stderr'], 0, 300 ), $result, $res['query'], $res['calls'], $res['order'], $res['claims'], $n7_marker ] );
+	$assert( 0 === $res['exit'] && '' === $res['stderr'] && 'paid' === ( $result['status'] ?? '' ) && 1 === count( $res['query'] ) && [ '1' ] === $res['calls'] && [ 'processing' ] === $res['order'] && [ 'success,failure' ] === $res['claims'] && null === $n7_marker, 'N7b n7 Core list: pending order whose dispatch closed as failed + success callback → borrows the failure claim, queries once, core mark_paid → paid (named change: J-04(1) ruling, late paid continues the flow); still not treated as closed (no paid_after_close marker)', [ $res['exit'], substr( $res['stderr'], 0, 300 ), $result, $res['query'], $res['calls'], $res['order'], $res['claims'], $n7_marker ] );
 	$res    = $run( 'n7-processing-vault-pending', false, 'n7' );
 	$result = json_decode( (string) ( $res['result'][0] ?? '' ), true );
 	$assert( 0 === $res['exit'] && '' === $res['stderr'] && 'already_paid' === ( $result['status'] ?? '' ) && 'done' === ( $result['vault'] ?? '' ) && 1 === count( $res['query'] ) && [ '7' ] === $res['vault'] && [ 'processing' ] === $res['order'], 'N7c n7 Core list: processing order (stored TradeNo equal) with the card vault not done → still queried and the card vaulted (no replay short-circuit)', [ $res['exit'], substr( $res['stderr'], 0, 300 ), $result, $res['query'], $res['vault'], $res['order'] ] );
 
-	// ── N8. 主控 CTRL1015 12-04 裁定 J-04(1)：派送已被核心結算成失敗、訂單還在待付款時的晚到成功回呼 ──────────────
+	// ── N8. 12-04 裁定 J-04(1)：派送已被核心結算成失敗、訂單還在待付款時的晚到成功回呼 ──────────────
 	// 借失敗方向的 claim 確認歸屬（成功方向綁不上），一定先查單；查單核實才交核心 mark_paid（guard 用同一個 claim），
 	// 流程繼續（存卡照一般付款）。查單不明／未付款不寫；查單不符不寫；我方主動呼叫的來源（不查單）不借 claim。
 	$order = $reset( 'paid', 'pending' );
@@ -1123,7 +1123,7 @@ namespace {
 	$res = $run( 'return-pending-closed-dispatch-unpaid' );
 	$assert( [ '500' ] === $res['status'] && '1|OK' !== $res['stdout'] && [] === $res['lifecycle'] && 1 === count( $res['query'] ) && '' === $res['stderr'], 'N8h ReturnURL: same but query still unpaid → 500 so ECPay resends, no status change', [ $res['stdout'], $res['status'], $res['lifecycle'], substr( $res['stderr'], 0, 200 ) ] );
 
-	// ── N9. 主控 CTRL1015 12-04 裁定（使用者 12-04 重複付款定案）：已歸檔付款嘗試回報已付款 ────────────────────────────
+	// ── N9. 12-04 裁定（使用者 12-04 重複付款定案）：已歸檔付款嘗試回報已付款 ────────────────────────────
 	// 要查單的來源先查單；查單核實才在付款明細記錄並加訂單備註（同一次寫入、訂單狀態 CAS），落盤才 recorded（可 ACK）。
 	// 查單不明／未付款／交易未成立／狀態無法判定＝unverified、查單不符＝unapplied，都不寫；寫不進去＝persist_failed。
 	$late_of  = static fn (): mixed => OrderPaymentDetail::$details[42]['ecpay_ecpg_late_paid'] ?? null;

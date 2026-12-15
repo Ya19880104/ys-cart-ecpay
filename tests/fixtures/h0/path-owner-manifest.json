@@ -167,7 +167,7 @@
     },
     "Z_RELEASE_IDENTITY": {
       "phase": "final",
-      "means": "三處一致：主檔標頭Version、主檔版本常數、CHANGELOG跳過## Unreleased後第一個版號標題。release-manifest沒有版號欄；FABLE-YS-383 §1.2第3點的第三處依CTRL1015 H0-Q1-ANSWER丙案改用版本常數，FABLE可否決；不改builder或release-manifest schema。"
+      "means": "三處一致：主檔標頭Version、主檔版本常數、CHANGELOG跳過## Unreleased後第一個版號標題。release-manifest沒有版號欄；H0-383 §1.2第3點的第三處依H0-Q1 丙案改用版本常數；不改builder或release-manifest schema。"
     },
     "Z_CROSS_H0": {
       "phase": "final",
@@ -440,37 +440,37 @@
   ],
   "correction_policy": {
     "same_blocker_max_unsuccessful_rounds": 3,
-    "after_limit": "freeze-reproduction-and-transfer-to-claude-or-fable5"
+    "after_limit": "freeze-reproduction-and-escalate-to-final-review"
   },
   "integrity": {
     "algorithm": "sha256",
-    "manifest_sha256": "c4812fc7c04e1d0f28180738b5d1ceae9ed94d70b8038fc566ca5b5f3ac19dbe"
+    "manifest_sha256": "04f9c3e5536640b071d2f3247e3bc047c81cf5597a22a6fdc4f1692254e02ab6"
   },
   "planned_gates": {
     "F_PROFILE_IDENTITY": {
       "phase": "focused",
       "owner": "core:tests/cross-h0/v25941_h0_profile_inventory_red.php",
       "state": "not_built",
-      "note": "FABLE-YS-383：核心從未建置此owner；原路徑保留供3.0.x H0-CROSS-CUSTODY規劃，V3.0不得要求此關卡。"
+      "note": "H0-383：核心從未建置此owner；原路徑保留供3.0.x H0-CROSS-CUSTODY規劃，V3.0不得要求此關卡。"
     },
     "F_LOAD_ORDER": {
       "phase": "focused",
       "owner": "core:tests/cross-h0/v25942_h0_load_order_red.php",
       "state": "not_built",
-      "note": "FABLE-YS-383：核心從未建置此owner；原路徑保留供3.0.x H0-CROSS-CUSTODY規劃，V3.0不得要求此關卡。"
+      "note": "H0-383：核心從未建置此owner；原路徑保留供3.0.x H0-CROSS-CUSTODY規劃，V3.0不得要求此關卡。"
     },
     "F_SCHEMA_CAPABILITY_CURRENT_RED": {
       "phase": "focused",
       "owner": "core:tests/cross-h0/v25943_h0_schema_fence_contract.php",
       "state": "not_built",
-      "note": "FABLE-YS-383：核心從未建置此owner；原路徑保留供3.0.x H0-CROSS-CUSTODY規劃，V3.0不得要求此關卡。"
+      "note": "H0-383：核心從未建置此owner；原路徑保留供3.0.x H0-CROSS-CUSTODY規劃，V3.0不得要求此關卡。"
     },
     "F_SCHEMA_FENCE": {
       "phase": "focused",
       "state": "not_built",
       "owner": "core:tests/cross-h0/v25947_h0_schema_fence_behavior_contract_red.php",
       "prerequisite": "frozen-query-budget-and-live-db-fault-harness",
-      "note": "FABLE-YS-383：核心從未建置此owner；原路徑保留供3.0.x H0-CROSS-CUSTODY規劃，V3.0不得要求此關卡。"
+      "note": "H0-383：核心從未建置此owner；原路徑保留供3.0.x H0-CROSS-CUSTODY規劃，V3.0不得要求此關卡。"
     }
   }
 }

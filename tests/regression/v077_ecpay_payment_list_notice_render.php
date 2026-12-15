@@ -2,7 +2,7 @@
 /**
  * 離線核對綠界設定頁的付款方式清單錯誤提示。用法：PHP 本檔 core2-native|core3 核心匯出根 [外掛根]。
  *
- * 整合改寫（CTRL1015-ADDON-ECPAY-INTEG-1206，R3 裁定付款清單取解析線 27db9384）：候選線原本核
+ * 整合改寫（付款清單整合，R3 裁定付款清單取解析線 27db9384）：候選線原本核
  * 「付款方式清單資料異常」警告、前往金流設置連結、ys_ec_ecpay_payment_list_unavailable 快照欄位與
  * payment_switches_not_saved 存檔結果，這些在整合後都已移除。改核解析線的行為在兩種畫面都成立
  * （core2-native＝舊樣板 ecpay-settings.php；core3＝Khamba 樣板 ecpay-settings-kh.php）：

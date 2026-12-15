@@ -140,7 +140,7 @@ foreach ( [ 'b2c', 'home', 'c2c' ] as $channel ) {
 	v050_check( 'absent mode preserves old payment reuse: ' . $channel, v050_tuple( Settings::logistics_credentials_for_channel( $channel ), 'PAY-MID', 'PAY-KEY', 'PAY-IV', false ) );
 }
 
-// O-2（主控裁定，比照付款 D-0822）：物流通知路由只在「任一物流憑證已設」時註冊。
+// O-2（裁定，比照付款 D-0822）：物流通知路由只在「任一物流憑證已設」時註冊。
 // 判準＝B2C、C2C 兩個 channel 任一解析出完整憑證（宅配依選擇器落在這兩組之一）；期望值手寫。
 $v050_any = static function (): ?bool {
 	return method_exists( Settings::class, 'has_any_logistics_credentials' ) ? Settings::has_any_logistics_credentials() : null;
