@@ -39,6 +39,7 @@ namespace YangSheep\YSCartEcpay\Support {
 namespace {
 	define('ABSPATH', __DIR__ . '/');
 	$root = dirname(__DIR__, 2);
+	require_once $root . '/src/Support/EcpayAmount.php';
 	require $root . '/src/Payment/EcpgPaymentReconciler.php';
 
 	use YangSheep\YSCartEcpay\Ecpg\EcpgClient;

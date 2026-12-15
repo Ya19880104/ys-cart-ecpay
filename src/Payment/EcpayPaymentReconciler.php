@@ -5,12 +5,17 @@ namespace YangSheep\YSCartEcpay\Payment;
 
 defined( 'ABSPATH' ) || exit;
 
+use YangSheep\YSCartEcpay\Support\EcpayAmount;
 use YangSheep\Ecommerce\DTOs\YSPaymentDetailDTO;
 use YangSheep\Ecommerce\Services\Payment\YSPaymentReconcileResult;
 use YangSheep\Ecommerce\Services\Payment\YSPaymentReconcilerInterface;
 
 final class EcpayPaymentReconciler implements YSPaymentReconcilerInterface {
 	private const ECPG_GATEWAY_ID = 'ys_ec_ecpay_ecpg_credit';
+	private array $observation = [];
+
+	/** Latest query facts; unsupported/error never retains an older unpaid answer. */
+	public function get_observation(): array { return $this->observation; }
 
 	public function supports( object $order ): bool {
 		$detail = $this->payment_detail( $order );
@@ -26,16 +31,23 @@ final class EcpayPaymentReconciler implements YSPaymentReconcilerInterface {
 	}
 
 	public function reconcile( object $order ): YSPaymentReconcileResult {
+		$this->observation = $this->query_observation( $this->payment_detail( $order ), [], [] );
+		return $this->reconcile_existing( $order );
+	}
+
+	/** Preserve the Core result/action/DTO contract; admin facts stay on this instance. */
+	private function reconcile_existing( object $order ): YSPaymentReconcileResult {
 		$detail = $this->payment_detail( $order );
 		$merchant_trade_no = (string) ( $detail['ecpay_merchant_trade_no'] ?? $detail['mer_trade_no'] ?? '' );
 		if ( '' === $merchant_trade_no ) {
-			return YSPaymentReconcileResult::unsupported( 'ECPay merchant trade number is missing.' );
+			return YSPaymentReconcileResult::unsupported( '這張訂單沒有綠界訂單編號，沒有送出查詢。' );
 		}
 
 		$result = ( new EcpayPaymentClient() )->query_trade( $merchant_trade_no );
 		$data   = is_array( $result['data'] ?? null ) ? $result['data'] : [];
+		$this->observation = $this->query_observation( $detail, $result, $data );
 		if ( empty( $result['success'] ) ) {
-			return YSPaymentReconcileResult::error( (string) ( $result['message'] ?? 'ECPay query failed.' ), null, $data );
+			return YSPaymentReconcileResult::error( (string) ( $result['message'] ?? '沒有得到綠界的查詢結果。' ), null, $data );
 		}
 
 		$gateway_id = trim( (string) ( $order->gateway_id ?? '' ) );
@@ -49,22 +61,22 @@ final class EcpayPaymentReconciler implements YSPaymentReconcilerInterface {
 		$trade_status   = (string) ( $data['TradeStatus'] ?? '' );
 
 		if ( '1' === $trade_status ) {
-			return YSPaymentReconcileResult::paid( $payment_detail, 'ECPay query confirmed payment.', $data );
+			return YSPaymentReconcileResult::paid( $payment_detail, '綠界回覆這筆交易已付款。', $data );
 		}
 
 		if ( '10200095' === $trade_status ) {
-			return YSPaymentReconcileResult::failed( $payment_detail, 'failed', 'ECPay query reported an unfinished failed trade.', $data );
+			return YSPaymentReconcileResult::failed( $payment_detail, 'failed', '綠界回覆這筆交易沒有成立，顧客沒有完成付款（TradeStatus 10200095）。', $data );
 		}
 
 		if ( '0' === $trade_status && $this->is_offline_payment( $order, $data ) ) {
-			return YSPaymentReconcileResult::offline_pending( $payment_detail, 'ECPay query confirmed offline payment is still pending.', $data );
+			return YSPaymentReconcileResult::offline_pending( $payment_detail, '綠界回覆這筆 ATM、超商代碼或條碼繳費還沒有付款。', $data );
 		}
 
 		if ( '0' === $trade_status ) {
-			return YSPaymentReconcileResult::hold( 'ECPay query found the trade but payment is not complete yet.', $payment_detail, $data );
+			return YSPaymentReconcileResult::hold( '綠界回覆有這筆交易，但還沒有付款。', $payment_detail, $data );
 		}
 
-		return YSPaymentReconcileResult::hold( 'ECPay query returned an unknown trade state.', $payment_detail, $data );
+		return YSPaymentReconcileResult::hold( sprintf( '綠界回覆的付款狀態是「%s」，本站沒有對應的處理方式。', $trade_status ), $payment_detail, $data );
 	}
 
 	/**
@@ -75,16 +87,54 @@ final class EcpayPaymentReconciler implements YSPaymentReconcilerInterface {
 		return is_array( $detail ) ? $detail : [];
 	}
 
+	/** Original order pins, not today's configuration, authorize the new admin flow. */
+	private function query_observation( array $detail, array $result, array $data ): array {
+		$context = is_array( $result['credential_context'] ?? null ) ? $result['credential_context'] : [];
+		$context = array_intersect_key( $context, [ 'merchant_id' => true, 'environment' => true ] );
+		$merchant = is_string( $data['MerchantID'] ?? null ) ? $data['MerchantID'] : '';
+		$trade = is_string( $data['MerchantTradeNo'] ?? null ) ? $data['MerchantTradeNo'] : '';
+		$status = is_string( $data['TradeStatus'] ?? null ) || is_int( $data['TradeStatus'] ?? null ) ? (string) $data['TradeStatus'] : '';
+		$amount = $this->canonical_observed_amount( $data['TradeAmt'] ?? null );
+		$expected_amount = $this->canonical_observed_amount( $detail['ecpay_charged_amount'] ?? null );
+		$queried = true === ( $result['queried'] ?? false );
+		$success = $queried && true === ( $result['success'] ?? false ) && true === ( $result['mac_verified'] ?? false );
+		$identity = $success
+			&& is_string( $detail['ecpay_merchant_id'] ?? null ) && '' !== $detail['ecpay_merchant_id']
+			&& is_string( $context['merchant_id'] ?? null ) && hash_equals( $detail['ecpay_merchant_id'], $context['merchant_id'] )
+			&& hash_equals( $detail['ecpay_merchant_id'], $merchant )
+			&& in_array( $detail['ecpay_environment'] ?? null, [ 'stage', 'live' ], true )
+			&& ( $detail['ecpay_environment'] ?? null ) === ( $context['environment'] ?? null )
+			&& is_string( $detail['ecpay_merchant_trade_no'] ?? null ) && '' !== $detail['ecpay_merchant_trade_no']
+			&& hash_equals( $detail['ecpay_merchant_trade_no'], $trade )
+			&& ( ! array_key_exists( 'mer_trade_no', $detail ) || ( is_string( $detail['mer_trade_no'] ) && hash_equals( $trade, $detail['mer_trade_no'] ) ) );
+		$amount_verified = $identity && null !== $expected_amount && $expected_amount === $amount;
+		$kind = 'unknown';
+		if ( $identity && $amount_verified && '0' === $status ) { $kind = 'unpaid'; }
+		if ( $identity && $amount_verified && '1' === $status && is_string( $data['TradeNo'] ?? null ) && '' !== $data['TradeNo'] ) { $kind = 'answer'; }
+		return [ 'queried' => $queried, 'kind' => $kind, 'provider' => 'ecpay',
+			'credential_context' => $context, 'merchant_id' => $merchant, 'merchant_trade_no' => $trade,
+			'charged_amount' => $amount, 'trade_status' => $status,
+			'identity_verified' => $identity, 'amount_verified' => $amount_verified ];
+	}
+
+	private function canonical_observed_amount( mixed $value ): ?int {
+		if ( is_int( $value ) ) { return $value > 0 ? $value : null; }
+		if ( ! is_string( $value ) || 1 !== preg_match( '/^[1-9][0-9]*$/D', $value ) ) { return null; }
+		$max = (string) PHP_INT_MAX;
+		if ( strlen( $value ) > strlen( $max ) || ( strlen( $value ) === strlen( $max ) && strcmp( $value, $max ) > 0 ) ) { return null; }
+		return (int) $value;
+	}
+
 	/**
 	 * @param array<string,string> $params
 	 */
 	private function detail_from_query( array $params, string $gateway_id ): YSPaymentDetailDTO {
 		$detail = [
-			'payment_type'     => (string) ( $params['PaymentType'] ?? '' ),
+			'payment_type'     => self::core_payment_type( (string) ( $params['PaymentType'] ?? '' ) ),
 			'trade_status'     => (string) ( $params['TradeStatus'] ?? '' ),
 			// 補單路徑也帶回金額（綠界 QueryTradeInfo 回應含 TradeAmt），讓核心金額守衛能
 			// 嚴格核對，與 notify controller 層及 JKOPay／NewebPay 對帳路徑一致（縱深防禦）。
-			'paid_amount'      => isset( $params['TradeAmt'] ) && is_numeric( $params['TradeAmt'] ) ? (float) $params['TradeAmt'] : 0.0,
+			'paid_amount'      => (float) ( EcpayAmount::from_wire( $params['TradeAmt'] ?? null ) ?? 0 ),
 			'trade_no'         => (string) ( $params['TradeNo'] ?? '' ),
 			'gateway_trade_no' => (string) ( $params['TradeNo'] ?? '' ),
 			'mer_trade_no'     => (string) ( $params['MerchantTradeNo'] ?? '' ),
@@ -104,6 +154,21 @@ final class EcpayPaymentReconciler implements YSPaymentReconcilerInterface {
 		}
 
 		return YSPaymentDetailDTO::from_legacy_array( $detail, $gateway_id );
+	}
+
+	/**
+	 * 交給核心的 payment_type：ATM 與超商代碼換成核心的付款方式代碼（YSPaymentType 的 atm、cvs_code），核心訂單備註
+	 * 「取號成功／付款成功 — 方式」才查得到名稱；其他方式照綠界原值（與 EcpayPaymentController 的通知路徑同一個規則）。
+	 */
+	private static function core_payment_type( string $payment_type ): string {
+		$normalized = strtoupper( trim( $payment_type ) );
+		if ( 1 === preg_match( '/^ATM(?:_|$)/D', $normalized ) ) {
+			return 'atm';
+		}
+		if ( 1 === preg_match( '/^CVS(?:_|$)/D', $normalized ) ) {
+			return 'cvs_code';
+		}
+		return $payment_type;
 	}
 
 	/** @param array<string,string> $params */

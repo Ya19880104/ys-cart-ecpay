@@ -5,8 +5,8 @@
  * 對著 production 程式碼驗證三層：
  *
  *   1. 接線：型錄多一列 `ys_ec_ecpay_ecpg_credit`（transport=ecpg、預設關）、manifest 由型錄導出、
- *      `Plugin::REGISTERED_GATEWAY_IDS` 與型錄同集合（0.5.0 前只列四個舊方式：只開新方式時付款
- *      回呼路由根本不註冊）、ECPG 六條路只在該方式開著時註冊、manifest 的 allowed_hosts 有兩個 domain。
+ *      付款回呼路由不再看方式清單（D-0822 起只看憑證，`Plugin::REGISTERED_GATEWAY_IDS` 移除）、ECPG 付款頁與
+ *      建立付款的四條路只在該方式開著時註冊、兩條回呼看憑證、manifest 的 allowed_hosts 有兩個 domain。
  *   2. 首刷 `process_payment()`：不碰綠界，只持久化交易識別（穩定 MerchantTradeNo、實際金額、
  *      流程種類、會員鍵），交付**本站**付款頁網址；金額非正整數或沒有 dispatch context 一律拒絕
  *      且不落盤。
@@ -213,6 +213,7 @@ namespace YangSheep\YSCartEcpay\Payment {
 
 namespace {
 	$root = str_replace( '\\', '/', dirname( __DIR__, 2 ) );
+	require_once $root . '/src/Support/EcpayAmount.php';
 	require_once $root . '/src/Support/Utf8Text.php';
 	require_once $root . '/src/Support/CheckMacValue.php';
 	require_once $root . '/src/Payment/EcpayPaymentClient.php';
@@ -284,14 +285,18 @@ namespace {
 	$assert( isset( EcpayPaymentCatalog::admin_rows()['ecpg_credit'] ), 'A7 admin rows include the ECPG switch' );
 
 	$plugin_src = (string) file_get_contents( $root . '/src/Plugin.php' );
-	preg_match( '/REGISTERED_GATEWAY_IDS = \[(.*?)\];/s', $plugin_src, $m );
-	preg_match_all( "/'([a-z_]+)'/", (string) ( $m[1] ?? '' ), $ids );
-	$listed = $ids[1] ?? [];
-	sort( $listed );
-	$catalogue_ids = EcpayPaymentCatalog::ids();
-	sort( $catalogue_ids );
-	$assert( $listed === $catalogue_ids, 'A8 Plugin::REGISTERED_GATEWAY_IDS equals the catalogue id set (callback routes register for any enabled method)' );
-	$assert( str_contains( $plugin_src, "is_method_enabled( 'payment', EcpgOrderContext::GATEWAY_ID )" ) && str_contains( $plugin_src, 'EcpgPaymentController::register_routes();' ), 'A9 ECPG routes register only when the ECPG method is enabled' );
+	// 具名的期望變更（D-0822，主控裁定「ECPay 通知路由解綁」）：A8 原本斷言 REGISTERED_GATEWAY_IDS 等於型錄（付款回呼
+	// 路由在任一方式開著時註冊）。回呼路由改成只看憑證，這份手列清單沒有用途而移除；A8 改守「不再有手列清單、
+	// 回呼路由不看方式」。A9 原本斷言 ECPG 六條路一起綁方式；改成付款頁與建立付款四條綁方式、兩條回呼看憑證。
+	// 行為由 v074 守。
+	$assert( ! str_contains( $plugin_src, 'REGISTERED_GATEWAY_IDS' ) && ! str_contains( $plugin_src, 'has_enabled_payment_methods' ), 'A8 Plugin keeps no hand-listed gateway id set for the callback routes (D-0822: callback routes do not depend on which method is enabled)' );
+	$assert(
+		str_contains( $plugin_src, "is_method_enabled( 'payment', EcpgOrderContext::GATEWAY_ID )" )
+		&& str_contains( $plugin_src, 'EcpgPaymentController::register_checkout_routes();' )
+		&& str_contains( $plugin_src, 'EcpgPaymentController::register_callback_routes();' )
+		&& ! str_contains( $plugin_src, 'EcpgPaymentController::register_routes();' ),
+		'A9 ECPG checkout routes register only when the ECPG method is enabled; the two callback routes register separately (D-0822)'
+	);
 	$manifest_src = (string) file_get_contents( $root . '/manifest.php' );
 	foreach ( [ 'ecpg-stage.ecpay.com.tw', 'ecpg.ecpay.com.tw', 'ecpayment-stage.ecpay.com.tw', 'ecpayment.ecpay.com.tw' ] as $host ) {
 		$assert( str_contains( $manifest_src, "'{$host}'" ), "A10 manifest allowed_hosts lists {$host}" );
@@ -556,6 +561,67 @@ namespace {
 	YSPaymentDispatch::$order_id = 501;
 	$r = $gateway->process_token_charge( 9, 1290.0 );
 	$assert( 'rejected_terminal' === ( $r['outcome'] ?? '' ), 'D26 dispatch order missing → rejected' );
+
+	// CTRL1015-ECPAY-0514-T1-RCA 續二（F3）：續扣送 Need3D=0，綠界仍回非空 ThreeDURL 時 RtnCode 可能不是 1
+	// （.claude/skills/ecpay/guides/02-payment-ecpg.md:870-871、15-troubleshooting.md:455），這不是拒付證據。
+	// 必須回結果不明（indeterminate=true）：核心 coordinator 只在 indeterminate=false 時走 mark_failed，
+	// indeterminate=true 時標 dispatch indeterminate、不開新扣款，等回呼或對帳收斂。
+	$f3_three_d_url = 'https://ecpg-stage.ecpay.com.tw/Fixture/ThreeD/Authorize';
+	foreach ( [ 0 => '請進行 3D 驗證', 10100252 => '額度不足' ] as $f3_code => $f3_msg ) {
+		$renewal();
+		$client->next = [
+			'outcome'  => EcpgClient::OUTCOME_PROVIDER_FAILED,
+			'sent'     => true,
+			'rtn_code' => $f3_code,
+			'rtn_msg'  => $f3_msg,
+			'message'  => '綠界回報失敗（RtnCode ' . $f3_code . '）：' . $f3_msg,
+			'data'     => [ 'RtnCode' => $f3_code, 'RtnMsg' => $f3_msg, 'MerchantID' => '3002607', 'OrderInfo' => [ 'MerchantTradeNo' => $expected_renewal_mtn ], 'ThreeDInfo' => [ 'ThreeDURL' => $f3_three_d_url ] ],
+		];
+		$r = $gateway->process_token_charge( 9, 1290.0 );
+		$assert(
+			false === ( $r['success'] ?? true )
+			&& true === ( $r['indeterminate'] ?? null )
+			&& ! array_key_exists( 'outcome', $r )
+			&& ( $r['payment_detail'] ?? null ) instanceof YSPaymentDetailDTO
+			&& $expected_renewal_mtn === ( $r['provider_operation_id'] ?? null )
+			&& str_contains( (string) ( $r['message'] ?? '' ), '3D' )
+			&& 1 === count( $client->calls ),
+			'D27 renewal: RtnCode ' . $f3_code . ' with a non-empty ThreeDURL is indeterminate, never a confirmed decline; exactly one provider call'
+		);
+	}
+	foreach ( [ 'empty' => '', 'blank' => '   ' ] as $f3_label => $f3_url ) {
+		$renewal();
+		$client->next = [
+			'outcome'  => EcpgClient::OUTCOME_PROVIDER_FAILED,
+			'sent'     => true,
+			'rtn_code' => 10100252,
+			'rtn_msg'  => '額度不足',
+			'message'  => '綠界回報失敗（RtnCode 10100252）：額度不足',
+			'data'     => [ 'RtnCode' => 10100252, 'RtnMsg' => '額度不足', 'MerchantID' => '3002607', 'OrderInfo' => [ 'MerchantTradeNo' => $expected_renewal_mtn ], 'ThreeDInfo' => [ 'ThreeDURL' => $f3_url ] ],
+		];
+		$r = $gateway->process_token_charge( 9, 1290.0 );
+		$assert(
+			false === ( $r['success'] ?? true )
+			&& false === ( $r['indeterminate'] ?? null )
+			&& ( $r['payment_detail'] ?? null ) instanceof YSPaymentDetailDTO
+			&& '10100252' === $r['payment_detail']->get( 'response_code' )
+			&& 1 === count( $client->calls ),
+			'D28 renewal: RtnCode≠1 with an ' . $f3_label . ' ThreeDURL is still a confirmed decline (indeterminate=false)'
+		);
+	}
+	// 綠界回報成功但金額欄格式不明：不能當成功，也不能丟掉金額欄退回「沒帶金額」的舊形狀。
+	// 整合：解析線原 D27～D30 與候選的 D27／D28（3D 結果不明）撞號，改號為 D29～D32。
+	foreach ( [ 'D29' => '01290', 'D30' => '1290.5', 'D31' => 1290.0 ] as $case => $unclear_amount ) {
+		$renewal();
+		$client->next['data']['OrderInfo']['TradeAmt'] = $unclear_amount;
+		$client->next['data']['CardInfo']['Amount']    = $unclear_amount;
+		$r = $gateway->process_token_charge( 9, 1290.0 );
+		$assert( false === $r['success'] && true === $r['indeterminate'] && ! array_key_exists( 'reported_paid_amount', $r ) && '2609101200001234' === $r['gateway_trade_no'], $case . ' success with an unclear reported amount → indeterminate, no reported amount' );
+	}
+	$renewal();
+	unset( $client->next['data']['OrderInfo']['TradeAmt'], $client->next['data']['CardInfo']['Amount'] );
+	$r = $gateway->process_token_charge( 9, 1290.0 );
+	$assert( true === $r['success'] && false === $r['indeterminate'] && ! array_key_exists( 'reported_paid_amount', $r ), 'D32 success without any amount field keeps the legacy shape for the coordinator' );
 
 	echo "\nv057: {$pass} PASS / {$fail} FAIL\n";
 	exit( $fail > 0 ? 1 : 0 );

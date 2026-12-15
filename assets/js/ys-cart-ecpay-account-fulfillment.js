@@ -10,7 +10,7 @@
 
 	function responseData( response ) {
 		if ( response && false === response.success ) {
-			throw new Error( String( response.message || '綠界物流請求失敗，請稍後再試。' ) );
+			throw new Error( String( response.message || '這次選店沒有完成，取貨門市沒有變更。請重新整理頁面後再選一次。' ) );
 		}
 		return response && response.data && typeof response.data === 'object' ? response.data : {};
 	}
@@ -28,17 +28,17 @@
 		if ( ! raw || typeof raw.request !== 'function'
 			|| ! Number.isInteger( subscriptionId ) || subscriptionId < 1
 			|| ! IDENTIFIER_PATTERN.test( shippingId ) || 'ecpay' !== providerId ) {
-			throw new Error( '訂閱選店請求缺少綁定目前會員頁面的資料。' );
+			throw new Error( '訂閱選店的資料不完整，取貨門市沒有變更。請重新整理頁面後再選一次。' );
 		}
 
 		var returnUrl;
 		try {
 			returnUrl = new URL( String( raw.return_url || '' ), global.location && global.location.href );
 		} catch ( error ) {
-			throw new Error( '訂閱選店返回位置無法驗證。' );
+			throw new Error( '選店後要返回的網址不正確，取貨門市沒有變更。請重新整理頁面後再選一次。' );
 		}
 		if ( ! /^https?:$/.test( returnUrl.protocol ) ) {
-			throw new Error( '訂閱選店返回位置無法驗證。' );
+			throw new Error( '選店後要返回的網址不正確，取貨門市沒有變更。請重新整理頁面後再選一次。' );
 		}
 		returnUrl.searchParams.delete( 'ys_ec_store_result' );
 
@@ -100,7 +100,7 @@
 	}
 
 	function openPopup( context ) {
-		if ( typeof global.open !== 'function' ) throw new Error( '瀏覽器無法開啟綠界選店視窗。' );
+		if ( typeof global.open !== 'function' ) throw new Error( '瀏覽器沒有開啟綠界選店視窗，取貨門市沒有變更。請改用其他瀏覽器後再選一次。' );
 		var name = 'ys_ec_ecpay_subscription_' + context.subscriptionId + '_' + String( Date.now() )
 			+ '_' + String( Math.floor( Math.random() * 1000000 ) );
 		var popup = global.open( 'about:blank', name, 'popup=yes,width=960,height=760,resizable=yes,scrollbars=yes' );
@@ -113,7 +113,7 @@
 		var actionUrl;
 		try { actionUrl = new URL( String( mapData.action_url || '' ) ); } catch ( error ) { actionUrl = null; }
 		if ( ! actionUrl || 'https:' !== actionUrl.protocol || ! mapData.fields || typeof mapData.fields !== 'object' ) {
-			throw new Error( '綠界選店表單無法驗證。' );
+			throw new Error( '選店頁的資料不完整，這次沒有開啟綠界選店頁，取貨門市沒有變更。請重新整理頁面後再選一次。' );
 		}
 		var form = document.createElement( 'form' );
 		form.method = 'POST';
@@ -122,7 +122,7 @@
 		Object.keys( mapData.fields ).forEach( function ( key ) {
 			var value = mapData.fields[ key ];
 			if ( typeof value !== 'string' && typeof value !== 'number' ) {
-				throw new Error( '綠界選店表單欄位無法驗證。' );
+				throw new Error( '選店頁的資料不完整，這次沒有開啟綠界選店頁，取貨門市沒有變更。請重新整理頁面後再選一次。' );
 			}
 			var input = document.createElement( 'input' );
 			input.type = 'hidden';
@@ -190,7 +190,7 @@
 			subscription_id: context.subscriptionId,
 			shipping_id: context.shippingId,
 			return_url: context.returnUrl
-		}, '綠界選店請求逾時，請稍後再試。' ).then( function ( response ) {
+		}, '綠界選店請求逾時，這次沒有開啟綠界選店頁，取貨門市沒有變更。請重新整理頁面後再選一次。' ).then( function ( response ) {
 			submitMapForm( popup, responseData( response ) );
 			return waitForResultCode( popup.window, context );
 		} ).then( function ( code ) {
@@ -200,7 +200,7 @@
 				'/ecpay/store-result?code=' + encodeURIComponent( code )
 					+ '&cart_scope=' + encodeURIComponent( context.cartScope ),
 				null,
-				'綠界門市結果認領逾時，請重新選擇。'
+				'讀取選店結果逾時，取貨門市沒有變更。請重新整理頁面後再選一次。'
 			);
 		} ).then( function ( response ) {
 			return validateSelection( response, context, true );
@@ -218,7 +218,7 @@
 		try { context = normalizeContext( rawContext ); } catch ( error ) { return Promise.reject( error ); }
 		var addressId = Number( context.savedAddress && context.savedAddress.id );
 		if ( ! Number.isInteger( addressId ) || addressId < 1 ) {
-			return Promise.reject( new Error( '已儲存門市的會員地址無法驗證。' ) );
+			return Promise.reject( new Error( '沒有讀到這筆已儲存的地址，取貨門市沒有變更。請重新整理頁面後再選一次。' ) );
 		}
 
 		return call( context, 'POST', '/stores/ecpay/reauthorize', {
@@ -226,7 +226,7 @@
 			subscription_id: context.subscriptionId,
 			address_id: addressId,
 			shipping_id: context.shippingId
-		}, '綠界已儲存門市重新授權逾時，請稍後再試。' ).then( function ( response ) {
+		}, '帶入已儲存的門市逾時，取貨門市沒有變更。請重新整理頁面後再選一次，或重新選擇門市。' ).then( function ( response ) {
 			return validateSelection( response, context, false );
 		} );
 	}

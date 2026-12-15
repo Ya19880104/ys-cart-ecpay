@@ -65,6 +65,7 @@ namespace {
     use YangSheep\YSCartEcpay\Support\HttpFormClient;
 
     $root = dirname(__DIR__, 2);
+    require_once $root . '/src/Support/EcpayAmount.php';
     require_once $root . '/src/Support/CheckMacValue.php';
     require_once $root . '/src/Support/HttpFormClient.php';
     require_once $root . '/src/Payment/EcpayPaymentClient.php';
@@ -233,6 +234,16 @@ namespace {
     $assert(
         false === ($wrong_rejection['success'] ?? true) && true === ($wrong_rejection['indeterminate'] ?? false),
         'DoAction wrong-identity rejection is not treated as proof this request failed'
+    );
+    $assert(
+        str_ends_with((string) ($wrong_rejection['message'] ?? ''), '這份回覆沒有採用。綠界回覆的內容：「rejected」（RtnCode 0）。'),
+        'DoAction wrong-identity message quotes the provider text and says it came from the provider'
+    );
+    $assert(
+        '' === HttpFormClient::provider_reply([])
+        && '' === HttpFormClient::provider_reply(['RtnCode' => '0', 'RtnMsg' => ' '])
+        && '綠界回覆的內容：「rejected」。' === HttpFormClient::provider_reply(['RtnMsg' => 'rejected']),
+        'provider_reply returns nothing without a provider message and omits a missing RtnCode'
     );
 
     echo "\n{$passed} passed, {$failed} failed\n";

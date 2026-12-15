@@ -1,14 +1,13 @@
 <?php
 /**
- * YS CART Update 11 H0 source-custody owner.
- *
- * This file is intentionally byte-identical in Core, ECPay, and Shipping Date.
- * A dedicated cross runner supplies exact arguments. A repository's ordinary
- * zero-argument regression runner may use the safe local HEAD defaults below.
+ * FABLE-YS-383／384：兩個外掛共用且逐位元組相同的本地custody owner。
+ * 核心owner與cross-h0從未建置，manifest明列planned，不宣稱跨repo已驗。
+ * 一般回歸採本repo的HEAD；明確source參數仍區分authoring、index、head。
+ * H0-Q1丙案：版本三處採標頭、主檔常數、CHANGELOG第一個版號。
  */
 
-if ( PHP_VERSION_ID < 80100 ) {
-    fwrite( STDERR, "PHP 8.1 or newer is required.\n" );
+if ( PHP_VERSION_ID < 80200 ) {
+    fwrite( STDERR, "PHP 8.2 or newer is required.\n" );
     exit( 2 );
 }
 
@@ -232,6 +231,322 @@ function ys_h0_selector_matches( array $selector, $path ) {
     return false;
 }
 
+/** FABLE-YS-383：只允許已建、屬於目前repo的focused owner；Z只對應具名發版步驟。 */
+function ys_h0_built_local_owners( array $manifest, $repo, $alias, $source ) {
+    $problems = array();
+    if ( ! isset( $manifest['repositories'][ $alias ] ) ||
+        'planned' === ( $manifest['repositories'][ $alias ]['state'] ?? '' ) ) {
+        return array( 'repository-owner-not-built' );
+    }
+    foreach ( array( 'rules', 'automatic_escalations' ) as $kind ) {
+        if ( ! isset( $manifest[ $kind ] ) || ! is_array( $manifest[ $kind ] ) ) {
+            $problems[] = $kind . ':missing';
+            continue;
+        }
+        foreach ( $manifest[ $kind ] as $rule ) {
+            $id = is_array( $rule ) ? (string) ( $rule['id'] ?? 'unnamed' ) : 'invalid';
+            if ( ! is_array( $rule ) || ! isset( $rule['required_focused'], $rule['required_final'] ) ||
+                ! is_array( $rule['required_focused'] ) || array() === $rule['required_focused'] ||
+                ! is_array( $rule['required_final'] ) || array() === $rule['required_final'] ) {
+                $problems[] = $kind . ':' . $id . ':requirements-invalid';
+                continue;
+            }
+            foreach ( $rule['required_focused'] as $gate_id ) {
+                if ( ! is_string( $gate_id ) || isset( $manifest['planned_gates'][ $gate_id ] ) ||
+                    ! isset( $manifest['gates'][ $gate_id ] ) || ! is_array( $manifest['gates'][ $gate_id ] ) ) {
+                    $problems[] = $kind . ':' . $id . ':focused-not-built';
+                    continue;
+                }
+                $gate = $manifest['gates'][ $gate_id ];
+                if ( 'focused' !== ( $gate['phase'] ?? '' ) ||
+                    in_array( $gate['state'] ?? '', array( 'not_built', 'planned', 'deferred' ), true ) ) {
+                    $problems[] = $gate_id . ':focused-not-built';
+                    continue;
+                }
+                $owner = $gate['owners'][ $alias ] ?? $gate['owner'] ?? null;
+                if ( ! is_string( $owner ) ) {
+                    $problems[] = $gate_id . ':local-owner-missing';
+                    continue;
+                }
+                if ( false !== strpos( $owner, ':' ) ) {
+                    list( $owner_alias, $owner ) = explode( ':', $owner, 2 );
+                    if ( $owner_alias !== $alias ) {
+                        $problems[] = $gate_id . ':foreign-owner';
+                        continue;
+                    }
+                }
+                if ( ! ys_h0_is_safe_relative( $owner ) ) {
+                    $problems[] = $gate_id . ':owner-path-invalid';
+                    continue;
+                }
+                $root = str_replace( '\\', '/', (string) realpath( $repo ) );
+                $absolute = $repo . '/' . $owner;
+                $resolved = str_replace( '\\', '/', (string) realpath( $absolute ) );
+                if ( ! is_file( $absolute ) || is_link( $absolute ) || '' === $root ||
+                    0 !== strpos( $resolved, rtrim( $root, '/' ) . '/' ) ) {
+                    $problems[] = $gate_id . ':owner-file-missing-or-outside';
+                    continue;
+                }
+                $blob = ys_h0_authority_bytes( $repo, $source, $owner );
+                if ( ! $blob['ok'] || ( 'F_LOCAL_CUSTODY' === $gate_id &&
+                    $owner !== ( $manifest['repositories'][ $alias ]['local_owner'] ?? '' ) ) ) {
+                    $problems[] = $gate_id . ':owner-authority-mismatch';
+                }
+            }
+            foreach ( $rule['required_final'] as $gate_id ) {
+                $gate = is_string( $gate_id ) ? ( $manifest['gates'][ $gate_id ] ?? null ) : null;
+                if ( ! is_array( $gate ) || 'final' !== ( $gate['phase'] ?? '' ) ||
+                    in_array( $gate['state'] ?? '', array( 'not_built', 'planned', 'deferred' ), true ) ||
+                    empty( $gate['means'] ) ) {
+                    $problems[] = $kind . ':' . $id . ':final-not-built-or-undocumented';
+                }
+            }
+        }
+    }
+    return $problems;
+}
+
+/** 只接受單一字面字串記號，不解析或執行常數運算式。 */
+function ys_h0_token_string( array $tokens ) {
+    if ( 1 !== count( $tokens ) || ! is_array( $tokens[0] ) || T_CONSTANT_ENCAPSED_STRING !== $tokens[0][0] ) {
+        return null;
+    }
+    $literal = $tokens[0][1];
+    $quote = substr( $literal, 0, 1 );
+    if ( strlen( $literal ) < 2 || ! in_array( $quote, array( "'", '"' ), true ) || substr( $literal, -1 ) !== $quote ) {
+        return null;
+    }
+    return substr( $literal, 1, -1 );
+}
+
+/** H0-ID-COMMENT-01：只取真正 define 呼叫；註解、一般字串及同名方法不算。 */
+function ys_h0_release_constant_values( $bytes, $constant ) {
+    $tokens = array_values( array_filter( token_get_all( $bytes ), static function ( $token ) {
+        return ! is_array( $token ) || ! in_array( $token[0], array( T_WHITESPACE, T_COMMENT, T_DOC_COMMENT ), true );
+    } ) );
+    $values = array();
+    $count = count( $tokens );
+    for ( $i = 0; $i < $count - 1; ++$i ) {
+        $name = $tokens[ $i ];
+        if ( ! is_array( $name ) || '(' !== $tokens[ $i + 1 ] ||
+            ! ( ( T_STRING === $name[0] && 'define' === strtolower( $name[1] ) ) ||
+                ( T_NAME_FULLY_QUALIFIED === $name[0] && '\\define' === strtolower( $name[1] ) ) ) ) {
+            continue;
+        }
+        $previous = $i > 0 ? $tokens[ $i - 1 ] : null;
+        if ( is_array( $previous ) && in_array( $previous[0], array( T_OBJECT_OPERATOR, T_NULLSAFE_OBJECT_OPERATOR, T_DOUBLE_COLON, T_FUNCTION, T_NEW ), true ) ) {
+            continue;
+        }
+        $arguments = array();
+        $argument = array();
+        $depth = 0;
+        $closed = false;
+        for ( $j = $i + 2; $j < $count; ++$j ) {
+            $token = $tokens[ $j ];
+            if ( ! is_array( $token ) && 0 === $depth && ( ',' === $token || ')' === $token ) ) {
+                $arguments[] = $argument;
+                $argument = array();
+                if ( ')' === $token ) {
+                    $closed = true;
+                    break;
+                }
+                continue;
+            }
+            if ( ! is_array( $token ) ) {
+                if ( in_array( $token, array( '(', '[', '{' ), true ) ) {
+                    ++$depth;
+                } elseif ( in_array( $token, array( ')', ']', '}' ), true ) ) {
+                    --$depth;
+                }
+            }
+            $argument[] = $token;
+        }
+        if ( ! $closed && array() !== $argument ) {
+            $arguments[] = $argument;
+        }
+        if ( isset( $arguments[0] ) && $constant === ys_h0_token_string( $arguments[0] ) ) {
+            // 同名呼叫即使不是兩個字面引數也計入，不能被另一個正確呼叫掩蓋。
+            $values[] = $closed && 2 === count( $arguments ) ? ys_h0_token_string( $arguments[1] ) : null;
+        }
+    }
+    return $values;
+}
+
+/** 三處版本的共同判式；正式來源與反例使用同一函式，不載入主檔。 */
+function ys_h0_release_identity_bytes( $main_bytes, $changes_bytes, $constant ) {
+    $a = array();
+    $c = array();
+    $header_ok = 1 === preg_match( '/^[\t ]*\*[\t ]*Version:[\t ]*([^\r\n]+)/mi', $main_bytes, $a );
+    $values = ys_h0_release_constant_values( $main_bytes, $constant );
+    $constant_ok = 1 === count( $values ) && is_string( $values[0] );
+    $changes_ok = 1 === preg_match( '/^##[\t ]+\[?([0-9][0-9A-Za-z.+-]*)\]?(?:[\t ]|$)/m', $changes_bytes, $c );
+    $versions = array( $header_ok ? trim( $a[1] ) : '', $constant_ok ? trim( $values[0] ) : '', $changes_ok ? $c[1] : '' );
+    return array( 'ok' => $header_ok && $constant_ok && $changes_ok && '' !== $versions[0] &&
+        $versions[0] === $versions[1] && $versions[1] === $versions[2], 'versions' => $versions );
+}
+
+/** 主控H0-Q1丙案：三處為標頭、主檔常數、跳過Unreleased後的第一個版號。 */
+function ys_h0_release_identity( array $manifest, $repo, $alias, $source ) {
+    $constants = array( 'shipping' => 'YS_CART_SHIPPING_DATE_VERSION', 'ecpay' => 'YS_CART_ECPAY_VERSION' );
+    $main = $manifest['repositories'][ $alias ]['main'] ?? '';
+    if ( ! isset( $constants[ $alias ] ) || ! ys_h0_is_safe_relative( $main ) ) {
+        return array( 'ok' => false, 'error' => 'local-release-identity-not-declared' );
+    }
+    $header = ys_h0_authority_bytes( $repo, $source, $main );
+    $changes = ys_h0_authority_bytes( $repo, $source, 'CHANGELOG.md' );
+    if ( ! $header['ok'] || ! $changes['ok'] ) {
+        return array( 'ok' => false, 'error' => 'release-identity-source-missing' );
+    }
+    return ys_h0_release_identity_bytes( $header['bytes'], $changes['bytes'], $constants[ $alias ] );
+}
+
+
+/** FABLE-YS-383 §1.3(2)：不載入套件，只核本repo實際bundled版本與逐檔原始bytes。 */
+function ys_h0_bundled_hub_identity( array $manifest, $repo, $alias, $source ) {
+    $pin = $manifest['frozen_inputs']['bundled_hub_client'] ?? null;
+    if ( ! in_array( $alias, array( 'shipping', 'ecpay' ), true ) || ! is_array( $pin ) ||
+        ! isset( $pin['version'], $pin['file_count'], $pin['file_manifest_sha256'], $pin['files'] ) ||
+        ! is_string( $pin['version'] ) || ! is_int( $pin['file_count'] ) || ! is_array( $pin['files'] ) ||
+        $pin['file_count'] !== count( $pin['files'] ) || 0 === $pin['file_count'] ) {
+        return array( 'ok' => false, 'error' => 'bundled-pin-invalid' );
+    }
+    $prefix = 'vendor/yangsheep/ys-plugin-hub-client/';
+    $expected = array();
+    $expected_rows = array();
+    foreach ( $pin['files'] as $entry ) {
+        if ( ! is_array( $entry ) || ! isset( $entry['path'], $entry['bytes'], $entry['sha256'] ) ||
+            ! ys_h0_is_safe_relative( $entry['path'] ) || isset( $expected[ $entry['path'] ] ) ||
+            ! is_int( $entry['bytes'] ) || $entry['bytes'] < 0 || ! is_string( $entry['sha256'] ) ||
+            1 !== preg_match( '/^[a-f0-9]{64}$/D', $entry['sha256'] ) ) {
+            return array( 'ok' => false, 'error' => 'bundled-file-pin-invalid' );
+        }
+        $expected[ $entry['path'] ] = $entry;
+        $expected_rows[] = $entry['path'] . "\t" . $entry['bytes'] . "\t" . $entry['sha256'];
+    }
+    sort( $expected_rows, SORT_STRING );
+    $expected_sha = hash( 'sha256', implode( "\n", $expected_rows ) . "\n" );
+    if ( ! is_string( $pin['file_manifest_sha256'] ) || ! hash_equals( $pin['file_manifest_sha256'], $expected_sha ) ) {
+        return array( 'ok' => false, 'error' => 'bundled-list-self-hash-invalid' );
+    }
+    $root = $repo . '/' . $prefix;
+    if ( ! is_dir( $root ) || is_link( rtrim( $root, '/' ) ) ) {
+        return array( 'ok' => false, 'error' => 'bundled-root-missing' );
+    }
+    $root_real = rtrim( str_replace( '\\', '/', (string) realpath( $root ) ), '/' ) . '/';
+    $rows = array();
+    $iterator = new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $root, FilesystemIterator::SKIP_DOTS ) );
+    foreach ( $iterator as $file ) {
+        if ( ! $file->isFile() || $file->isLink() ) {
+            return array( 'ok' => false, 'error' => 'bundled-file-not-regular' );
+        }
+        $full = str_replace( '\\', '/', $file->getPathname() );
+        if ( 0 !== strpos( $full, $root_real ) ) {
+            return array( 'ok' => false, 'error' => 'bundled-path-escape' );
+        }
+        $path = substr( $full, strlen( $root_real ) );
+        $bytes = file_get_contents( $file->getPathname() );
+        if ( ! isset( $expected[ $path ] ) || ! is_string( $bytes ) || strlen( $bytes ) !== $expected[ $path ]['bytes'] ||
+            ! hash_equals( $expected[ $path ]['sha256'], hash( 'sha256', $bytes ) ) ) {
+            return array( 'ok' => false, 'error' => 'bundled-file-drift:' . $path );
+        }
+        $rows[] = $path . "\t" . strlen( $bytes ) . "\t" . hash( 'sha256', $bytes );
+    }
+    sort( $rows, SORT_STRING );
+    if ( count( $rows ) !== $pin['file_count'] || ! hash_equals( $expected_sha, hash( 'sha256', implode( "\n", $rows ) . "\n" ) ) ) {
+        return array( 'ok' => false, 'error' => 'bundled-file-list-drift' );
+    }
+    $tracked = 'head' === $source
+        ? ys_h0_command( $repo, array( 'ls-tree', '-r', '-z', '--name-only', 'HEAD', '--', $prefix ) )
+        : ys_h0_command( $repo, array( 'ls-files', '-z', '--', $prefix ) );
+    $tracked_paths = array_values( array_filter( explode( "\0", $tracked['out'] ), static function ( $p ) { return '' !== $p; } ) );
+    $expected_paths = array_map( static function ( $p ) use ( $prefix ) { return $prefix . $p; }, array_keys( $expected ) );
+    sort( $tracked_paths, SORT_STRING );
+    sort( $expected_paths, SORT_STRING );
+    if ( 0 !== $tracked['code'] || $tracked_paths !== $expected_paths ) {
+        return array( 'ok' => false, 'error' => 'bundled-tracked-list-drift' );
+    }
+    if ( 'authoring' !== $source ) {
+        $drift = ys_h0_command( $repo, array( 'diff', '--name-only', '--', $prefix ) );
+        if ( 0 !== $drift['code'] || '' !== trim( $drift['out'] ) ) {
+            return array( 'ok' => false, 'error' => 'bundled-unstaged-drift' );
+        }
+    }
+    if ( 'head' === $source ) {
+        $drift = ys_h0_command( $repo, array( 'diff', '--cached', '--name-only', 'HEAD', '--', $prefix ) );
+        if ( 0 !== $drift['code'] || '' !== trim( $drift['out'] ) ) {
+            return array( 'ok' => false, 'error' => 'bundled-staged-drift' );
+        }
+    }
+    $loader = file_get_contents( $root . 'ys-plugin-hub-client.php' );
+    $m = array();
+    $pattern = '/\bdefine\s*\(\s*[\'"]YS_HUB_CLIENT_VERSION[\'"]\s*,\s*([\'"])([^\'"]+)\1\s*\)/';
+    $ok = is_string( $loader ) && 1 === preg_match_all( $pattern, $loader, $m ) && $pin['version'] === $m[2][0];
+    return array( 'ok' => $ok, 'version' => $ok ? $m[2][0] : '', 'file_count' => count( $rows ), 'file_manifest_sha256' => $expected_sha );
+}
+
+/** 只取真實呼叫的指定位置字串引數；排除註解及其他位置的同字串。 */
+function ys_h0_literal_call_arguments( $bytes, $call_name, $position ) {
+    $tokens = array_values( array_filter( token_get_all( $bytes ), static function ( $token ) {
+        return ! is_array( $token ) || ! in_array( $token[0], array( T_WHITESPACE, T_COMMENT, T_DOC_COMMENT ), true );
+    } ) );
+    $found = array();
+    $count = count( $tokens );
+    for ( $i = 0; $i < $count - 1; ++$i ) {
+        if ( ! is_array( $tokens[ $i ] ) || T_STRING !== $tokens[ $i ][0] ||
+            strtolower( $tokens[ $i ][1] ) !== $call_name || '(' !== $tokens[ $i + 1 ] ) {
+            continue;
+        }
+        $depth = 0;
+        $ordinal = 0;
+        $part = array();
+        for ( $j = $i + 2; $j < $count; ++$j ) {
+            $token = $tokens[ $j ];
+            if ( ! is_array( $token ) && 0 === $depth && ( ',' === $token || ')' === $token ) ) {
+                if ( $ordinal === $position && 1 === count( $part ) && is_array( $part[0] ) &&
+                    T_CONSTANT_ENCAPSED_STRING === $part[0][0] ) {
+                    $literal = $part[0][1];
+                    if ( strlen( $literal ) >= 2 ) {
+                        $found[] = substr( $literal, 1, -1 );
+                    }
+                }
+                if ( ')' === $token ) {
+                    break;
+                }
+                ++$ordinal;
+                $part = array();
+                continue;
+            }
+            if ( ! is_array( $token ) ) {
+                if ( in_array( $token, array( '(', '[', '{' ), true ) ) {
+                    ++$depth;
+                } elseif ( in_array( $token, array( ')', ']', '}' ), true ) ) {
+                    --$depth;
+                }
+            }
+            $part[] = $token;
+        }
+    }
+    return $found;
+}
+
+/** FABLE-YS-384 §1.2(2)：只讀bundled原始碼，不載入或執行Hub／WordPress回呼。 */
+function ys_h0_hub_core_consumers( $repo, $source ) {
+    $prefix = 'vendor/yangsheep/ys-plugin-hub-client/';
+    $rest = ys_h0_authority_bytes( $repo, $source, $prefix . 'src/Admin/YSHubRestController.php' );
+    $facade = ys_h0_authority_bytes( $repo, $source, $prefix . 'src/YSPluginHubClient.php' );
+    if ( ! $rest['ok'] || ! $facade['ok'] ) {
+        return array( 'ok' => false, 'error' => 'core-consumer-source-missing' );
+    }
+    $routes = ys_h0_literal_call_arguments( $rest['bytes'], 'register_route', 0 );
+    $menus = ys_h0_literal_call_arguments( $facade['bytes'], 'add_menu_page', 3 );
+    $checks = array(
+        'marketplace' => in_array( '/marketplace', $routes, true ),
+        'plugins_install' => in_array( '/plugins/install', $routes, true ),
+        'toolbox_menu' => in_array( 'ys-toolbox', $menus, true ),
+    );
+    return array( 'ok' => ! in_array( false, $checks, true ), 'checks' => $checks );
+}
+
 function ys_h0_runtime_projection( $profile_root ) {
     if ( ! is_dir( $profile_root ) ) {
         return array( 'ok' => false, 'error' => 'profile-root-missing' );
@@ -346,6 +661,37 @@ if ( is_array( $manifest ) ) {
         }
     }
     ys_h0_check( $rules_ok, 'every owner rule maps to existing focused and final gates' );
+
+    // FABLE-YS-383與CTRL1015 H0-Q1丙案：不把未建關卡或不存在的第三來源當成已通過。
+    $local_owner_problems = ys_h0_built_local_owners( $manifest, $repo, $alias, $source );
+    ys_h0_check( array() === $local_owner_problems, 'FABLE-383 focused gates have built local owners and finals exclude not_built', implode( ',', $local_owner_problems ) );
+    $release_identity = ys_h0_release_identity( $manifest, $repo, $alias, $source );
+    ys_h0_check( $release_identity['ok'], 'FABLE-383 release header constant and first changelog version agree', json_encode( $release_identity, JSON_UNESCAPED_SLASHES ) );
+
+    // H0-ID-COMMENT-01：版號仍在標頭及 CHANGELOG，但沒有可執行的版本常數宣告就必須拒收。
+    $identity_probe_header = "<?php\n/**\n * Version: 1.2.3\n */\n";
+    $identity_probe_changes = "## Unreleased\n\n## 1.2.3\n";
+    $identity_probe_define = "define( 'YS_H0_IDENTITY_PROBE_VERSION', '1.2.3' );\n";
+    $identity_probes = array(
+        'H0-ID rejects a commented-out define call' => $identity_probe_header . '// ' . $identity_probe_define,
+        'H0-ID rejects a version declaration present only in a comment' => $identity_probe_header . '/* ' . $identity_probe_define . " */\n",
+        'H0-ID rejects a define example inside a string literal' => $identity_probe_header . '$example = "' . trim( $identity_probe_define ) . '";' . "\n",
+    );
+    foreach ( $identity_probes as $identity_probe_label => $identity_probe_main ) {
+        $identity_probe = ys_h0_release_identity_bytes( $identity_probe_main, $identity_probe_changes, 'YS_H0_IDENTITY_PROBE_VERSION' );
+        ys_h0_check( ! $identity_probe['ok'], $identity_probe_label, json_encode( $identity_probe, JSON_UNESCAPED_SLASHES ) );
+    }
+    $hub_identity = ys_h0_bundled_hub_identity( $manifest, $repo, $alias, $source );
+    ys_h0_check( $hub_identity['ok'], 'FABLE-383 bundled Hub version and raw file manifest match frozen inputs', json_encode( $hub_identity, JSON_UNESCAPED_SLASHES ) );
+    // FABLE-YS-384：版本分工維持2.0.7；新增兩格，不拿舊index結果冒充這兩格已跑。
+    $hub_pin = $manifest['frozen_inputs']['bundled_hub_client'] ?? array();
+    $full_client_pinned = $hub_identity['ok'] && '2.0.7' === ( $hub_identity['version'] ?? '' ) &&
+        '2.0.7' === ( $hub_pin['version'] ?? '' ) && 19 === ( $hub_identity['file_count'] ?? 0 ) &&
+        isset( $hub_pin['file_manifest_sha256'], $hub_identity['file_manifest_sha256'] ) &&
+        hash_equals( $hub_pin['file_manifest_sha256'], $hub_identity['file_manifest_sha256'] );
+    ys_h0_check( $full_client_pinned, 'FABLE-384 bundled version is literal 2.0.7 and package file manifest is pinned' );
+    $core_consumers = ys_h0_hub_core_consumers( $repo, $source );
+    ys_h0_check( $core_consumers['ok'], 'FABLE-384 core consumer routes and toolbox menu slug are present', json_encode( $core_consumers, JSON_UNESCAPED_SLASHES ) );
 
     $owner_covered = false;
     if ( isset( $manifest['path_sets']['h0_evidence'][ $alias ] ) ) {

@@ -80,7 +80,7 @@ namespace {
 	$reset = static function () use ( $reset_subscription, $reset_boundary ): void {
 		$reset_boundary();
 		$reset_subscription();
-		$GLOBALS['wpdb'] = new V037PairWpdb();
+		$GLOBALS['wpdb'] = new wpdb();
 		$GLOBALS['v037_user_id'] = 7;
 		$GLOBALS['v037_transients'] = [];
 		YSShippingRegistry::$enabled = true;

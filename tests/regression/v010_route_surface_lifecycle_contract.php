@@ -32,12 +32,14 @@ $plugin = v010_read('src/Plugin.php');
 $print  = v010_read('src/Api/EcpayPrintController.php');
 $requester = v010_read('src/Shipping/Ecpay/EcpayShippingRequester.php');
 
+// 具名的期望變更（D-0822，主控裁定「ECPay 通知路由解綁」）：原本斷言付款回呼路由要「至少一個付款方式開著」才註冊
+// （has_enabled_payment_methods／REGISTERED_GATEWAY_IDS）。方式全關之後，舊單的綠界通知仍要能入帳，改成只看憑證已設；
+// 行為由 v074（註冊矩陣）與 v024 的 route-off 格（handler 入帳、簽章、重送）守，這裡只守原始碼的形狀。
 v010_check(
-    'Payment callback routes require at least one enabled ECPay payment method',
-    str_contains($plugin, 'private function has_enabled_payment_methods(): bool')
-        && str_contains($plugin, 'self::REGISTERED_GATEWAY_IDS as $method_id')
-        && str_contains($plugin, "is_method_enabled( 'payment', \$method_id )")
-        && str_contains($plugin, 'if ( $this->has_enabled_payment_methods() )')
+    'Payment callback routes are gated by saved credentials only, not by provider/method toggles (D-0822 named expectation change)',
+    ! str_contains($plugin, 'has_enabled_payment_methods')
+        && ! str_contains($plugin, 'REGISTERED_GATEWAY_IDS')
+        && 1 === preg_match('/if \( Settings::has_payment_credentials\(\) \) \{\s+EcpayPaymentController::register_routes\(\);/', $plugin)
 );
 
 // 合流後（0.2.16 main）：物流方式清單的權威在型錄——has_enabled_shipping_methods()
@@ -75,7 +77,7 @@ v010_check(
     str_contains($print, "wp_parse_url( \$api_url, PHP_URL_HOST )")
         && str_contains($print, "'logistics.ecpay.com.tw'")
         && str_contains($print, "'logistics-stage.ecpay.com.tw'")
-        && str_contains($print, 'Unsupported print host.')
+        && str_contains($print, '列印網址不是綠界的物流主機，沒有送出列印。')
 );
 
 // 合流後：列印端點的 method gate 同樣走 ShippingMethodOperability::is_operable()
@@ -85,7 +87,7 @@ v010_check(
     str_contains($requester, "'method_id' => \$this->method->get_id()")
         && str_contains($print, "\$method_id = sanitize_key")
         && str_contains($print, '! ShippingMethodOperability::is_operable( $method_id )')
-        && str_contains($print, 'ECPay print method is disabled.')
+        && str_contains($print, '這個綠界物流方式目前不能用')
 );
 
 echo "\nREGRESSION v010_route_surface_lifecycle_contract PASS={$pass} FAIL={$fail}\n";

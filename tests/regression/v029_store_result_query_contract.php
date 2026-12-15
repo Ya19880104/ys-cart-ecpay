@@ -252,7 +252,7 @@ namespace {
     $assert(
         400 === $anonymous['response']->get_status()
             && 'store_result_invalid' === ($anonymous['response']->data['code'] ?? '')
-            && '缺少提領碼或無法辨識身分。' === ($anonymous['response']->data['message'] ?? ''),
+            && '這次選店的結果資料不完整，沒有帶入門市。請重新整理頁面，再重新選擇門市。' === ($anonymous['response']->data['message'] ?? ''),
         'an unidentifiable principal gets the same generic 400 as every other early rejection'
     );
     $assert(
@@ -403,7 +403,7 @@ namespace {
         'early rejection reuses the exact store_result_invalid code'
     );
     $assert(
-        '缺少提領碼或無法辨識身分。' === ($early['response']->data['message'] ?? ''),
+        '這次選店的結果資料不完整，沒有帶入門市。請重新整理頁面，再重新選擇門市。' === ($early['response']->data['message'] ?? ''),
         'early rejection reuses the exact claim-layer message and introduces no new oracle'
     );
     $assert(

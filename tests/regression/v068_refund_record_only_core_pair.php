@@ -2,7 +2,7 @@
 /**
  * v068: ECPay refund capability and admin refund behavior against a real Core.
  * Run: php -n tests/regression/v068_refund_record_only_core_pair.php --core=/fixed/core/export
- * Matrix: PHP 8.2/8.5 x Core 2.69.14/3.0.0. No database or provider HTTP.
+ * Matrix: PHP 8.2/8.5 x Core 2.69.14/3.0.0/3.0.1/3.0.2. No database or provider HTTP.
  * Controller permission/nonce routing and browser UI are outside this offline test.
  */
 declare(strict_types=1);
@@ -39,8 +39,10 @@ if (false === $core || !is_file($core . '/ys-cart.php')) {
     exit(2);
 }
 $header = (string) file_get_contents($core . '/ys-cart.php');
-if (!preg_match('/^ \* Version: (2\.69\.14|3\.0\.0)$/m', str_replace("\r\n", "\n", $header), $match)) {
-    fwrite(STDERR, "This pair test requires Core 2.69.14 or 3.0.0.\n");
+// 主控 1015 RULINGS R-71 第 2 點：閘門原本只收 2.69.14、3.0.0，對 3.0.1 與 3.0.2 線的核心一律 rc 2、一格都沒跑。
+// 3.0.2 線的核心標頭在發布升號前還是 3.0.1，所以兩個都收；其他版本照舊不跑（rc 2）。下面的斷言一格都沒動。
+if (!preg_match('/^ \* Version: (2\.69\.14|3\.0\.0|3\.0\.1|3\.0\.2)$/m', str_replace("\r\n", "\n", $header), $match)) {
+    fwrite(STDERR, "This pair test requires Core 2.69.14, 3.0.0, 3.0.1 or 3.0.2.\n");
     exit(2);
 }
 define('YS_ECOMMERCE_VERSION', $match[1]);
@@ -59,6 +61,7 @@ use YangSheep\Ecommerce\Api\Admin\YSOrdersAdminController;
 use YangSheep\Ecommerce\Gateways\YSGatewayRegistry;
 use YangSheep\Ecommerce\Handlers\YSRefundHandler;
 use YangSheep\Ecommerce\Models\YSOrder;
+use YangSheep\Ecommerce\Services\Order\YSOrderRefundEligibility;
 use YangSheep\YSCartEcpay\Payment\EcpayCreditGateway;
 use YangSheep\YSCartEcpay\Payment\EcpayPaymentCatalog;
 
@@ -91,17 +94,21 @@ foreach ([null, '0', '1'] as $option) {
     }
 }
 
-$seed = static function (string $id): void {
+$seed = static function (string $id, bool $withPaidAt = true): void {
     $GLOBALS['wpdb'] = new YSTestWpdbStub();
     $GLOBALS['ys_test_actions'] = [];
     $GLOBALS['ys_test_filters'] = [];
     $GLOBALS['ys_test_hooks'] = [];
     $GLOBALS['ecpay_http_calls'] = 0;
-    YSOrder::seed([
+    $order = [
         'id' => 90, 'status' => 'processing', 'total' => 500.0,
         'refunded_amount' => 0.0, 'credit_used' => 0.0, 'customer_id' => 0,
         'gateway_id' => $id, 'payment_method' => $id, 'payment_detail' => '{}',
-    ]);
+    ];
+    if ($withPaidAt) {
+        $order['paid_at'] = '2026-07-17 11:00:00';
+    }
+    YSOrder::seed($order);
 };
 $controller = new YSOrdersAdminController();
 foreach (['0', '1'] as $option) {
@@ -143,6 +150,32 @@ foreach (['0', '1'] as $option) {
     }
 }
 
+// The 3.0.2 candidate may still advertise 3.0.1. Probe the paired Core's guard.
+$missingPaidAtFailed = false;
+if (class_exists(YSOrderRefundEligibility::class)) {
+    $GLOBALS['ys_test_options'][EcpayCreditGateway::AUTO_REFUND_OPTION] = '0';
+    $seed('ys_ec_ecpay_atm', false);
+    $before = YSOrder::$state;
+    $response = $controller->process_refund(new WP_REST_Request([
+        'id' => 90, 'amount' => 200.0, 'reason' => 'offline record-only refund',
+        'refund_request_id' => 'ECPAY-0513-MISSING-PAID-AT',
+    ]));
+    $body = $response->get_data();
+    $missingPaidAtFailed = !(
+        !array_key_exists('paid_at', $before)
+        && 422 === $response->get_status()
+        && false === ($body['ok'] ?? null)
+        && 'refund_failed' === ($body['code'] ?? null)
+        && '只有已付款或已完成的訂單可以退款。' === ($body['message'] ?? null)
+        && $before === YSOrder::$state
+        && 0 === YSOrder::$update_calls
+        && 0 === $GLOBALS['ecpay_http_calls']
+    );
+    echo 'NEGATIVE paid_at: ' . ($missingPaidAtFailed ? 'FAIL' : 'PASS') . "\n";
+} else {
+    echo "NEGATIVE paid_at: SKIP (paired Core has no paid_at refund eligibility guard)\n";
+}
+
 echo json_encode(['suite' => 'v068_refund_record_only_core_pair', 'core_version' => YS_ECOMMERCE_VERSION,
     'php_version' => PHP_VERSION, 'pass' => $pass, 'fail' => $fail, 'live' => false], JSON_UNESCAPED_SLASHES) . "\n";
-exit($fail > 0 ? 1 : 0);
+exit($fail > 0 || $missingPaidAtFailed ? 1 : 0);

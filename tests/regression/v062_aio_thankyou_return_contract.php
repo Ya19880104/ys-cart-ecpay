@@ -139,8 +139,10 @@ namespace {
 	use YangSheep\YSCartEcpay\Support\CheckMacValue;
 
 	$root = dirname( __DIR__, 2 );
+	require_once $root . '/src/Support/EcpayAmount.php';
 	require_once $root . '/src/Support/Utf8Text.php';
 	require_once $root . '/src/Support/CheckMacValue.php';
+	require_once $root . '/src/Support/InboundVerification.php';
 	require_once $root . '/src/Payment/EcpayPaymentClient.php';
 	require_once $root . '/src/Ecpg/EcpgOrderContext.php';
 	require_once $root . '/src/Api/EcpayPaymentController.php';

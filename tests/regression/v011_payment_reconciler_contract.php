@@ -54,11 +54,30 @@ v011_check(
         && str_contains($reconciler, 'self::ECPG_GATEWAY_ID === $gateway_id')
 );
 
+// 具名的期望變更（D-0822，主控裁定「ECPay 通知路由解綁」）：原本斷言對帳器要「有付款方式開著」加憑證才註冊。方式全關
+// 之後舊單仍要能由收尾排程對帳，改成只看憑證（行為由 v074 守）。
+// D-0823（修後窄核觀察 N-1）：原本對整個 Plugin.php 找 Settings::has_payment_credentials()，register_public_routes 的同名
+// 字串就能滿足，拿掉對帳器的憑證條件（窄核變異 J4）這格照樣綠。改成只看 register_payment_reconcilers() 的函式本體：
+// 開頭的提早 return 條件要以 ! Settings::has_payment_credentials() 起頭、而且在第一個 $registry->register( 之前，
+// 本體不得出現任何方式或 provider 開關。
+$v011_reconcilers_body = '';
+if (1 === preg_match('/public function register_payment_reconcilers\(\s*\$registry\s*\)\s*:\s*void\s*\{(.*?)\R\t\}/s', $plugin, $v011_body_match)) {
+    $v011_reconcilers_body = (string) $v011_body_match[1];
+}
+$v011_guard_ok = 1 === preg_match('/if \(\s*! Settings::has_payment_credentials\(\)\s*\|\|[^{]*\)\s*\{\s*return;\s*\}/', $v011_reconcilers_body, $v011_guard_match, PREG_OFFSET_CAPTURE);
+$v011_first_register = strpos($v011_reconcilers_body, '$registry->register(');
 v011_check(
-    'Reconciler registration is gated by provider payment methods and credentials',
-    str_contains($plugin, 'has_enabled_payment_methods()')
-        && str_contains($plugin, 'Settings::has_payment_credentials()')
-        && str_contains($plugin, "interface_exists( '\\YangSheep\\Ecommerce\\Services\\Payment\\YSPaymentReconcilerInterface' )")
+    'Reconciler registration is gated by credentials only, not by payment method toggles (D-0822 named expectation change; D-0823 checks the register_payment_reconcilers() body only)',
+    '' !== $v011_reconcilers_body
+        && ! str_contains($plugin, 'has_enabled_payment_methods')
+        && $v011_guard_ok
+        && false !== $v011_first_register
+        && (int) $v011_guard_match[0][1] < $v011_first_register
+        && str_contains($v011_reconcilers_body, "interface_exists( '\\YangSheep\\Ecommerce\\Services\\Payment\\YSPaymentReconcilerInterface' )")
+        && ! str_contains($v011_reconcilers_body, 'is_method_enabled')
+        && ! str_contains($v011_reconcilers_body, 'is_payment_enabled')
+        && ! str_contains($v011_reconcilers_body, 'Settings::enabled')
+        && ! str_contains($v011_reconcilers_body, 'gateway_enabled')
 );
 
 v011_check(

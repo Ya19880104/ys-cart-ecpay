@@ -38,7 +38,8 @@ selection time. A missing or unknown value is not "assume no collection" — it 
 | omitted / `""` | `missing_payment_method` |
 | a gateway id that is not registered | `unknown_payment_method` |
 | `ys_ec_cod` on a method that cannot collect | `cod_not_supported_by_method` |
-| `order_id` (any non-zero value) | `order_id_not_supported` |
+| `order_id` (any non-zero value) from checkout or a subscription | `order_id_not_supported` |
+| `order_id` with `context: "admin"` | accepted only for a logged-in administrator, and only when the order exists and uses the same shipping method (`admin_order_forbidden`, `admin_order_not_found`, `admin_order_method_mismatch`) |
 
 ```http
 POST /wp-json/ys-ecommerce-headless/v1/stores/ecpay/map-url

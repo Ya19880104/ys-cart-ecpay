@@ -20,7 +20,7 @@
  * ─────────────────────────────────────────────────────────────────────────
  * 🔴 這張表只收「一般支付（導轉）」的方式
  *
- * 綠界的 `ChoosePayment` 合法值全集（官方 skill V3.4 guides/01 §AIO 參數表）：
+ * 綠界的 `ChoosePayment` 合法值全集（綠界官方 ECPay-API-Skill V3.4 文件 guides/01 的 AIO 參數表）：
  *
  *   ALL / Credit / ATM / CVS / BARCODE / WebATM / ApplePay / TWQR / BNPL /
  *   WeiXin / DigitalPayment

@@ -47,6 +47,9 @@ namespace {
 	/** settings 表＋wp_options（reader/writer lease）＋authority counts 的 wpdb stub */
 	class V0216L_Wpdb {
 		public string $prefix = 'wp_';
+		public string $dbname = 'synthetic_v0216';
+		public object $dbh;
+		public function __construct() { $this->dbh = new \stdClass(); }
 		public string $options = 'wp_options';
 		public string $last_error = '';
 		public $active_count = 0;
@@ -298,6 +301,8 @@ namespace YangSheep\Ecommerce\Shipping {
 namespace {
 
 $root = dirname( __DIR__, 2 );
+require_once $root . '/tests/fixtures/core_shipping_real_pair.php';
+ys_ecpay_fixture_require_real_shipping_pair( $root );
 require_once $root . '/src/Payment/EcpayPaymentCatalog.php';
 require_once $root . '/src/Shipping/Ecpay/EcpayShippingCatalog.php';
 require_once $root . '/src/Support/Settings.php';
@@ -898,7 +903,7 @@ v0216l_check( 'P8d3 writer cannot interleave between credential cache-key deriva
 
 $map_verify = v0216l_method_source( 'src/Shipping/Ecpay/EcpayStoreSelector.php', 'verify_map_payload' );
 v0216l_check( 'P8e map callback acceptance is fenced whether optional CMV is present or absent',
-	v0216l_fence_precedes( $map_verify, "if ( ! empty( \$params['CheckMacValue'] ) )" ) );
+	v0216l_fence_precedes( $map_verify, "if ( '' !== ( \$params['CheckMacValue'] ?? '' )" ) );
 
 $claim_seal = v0216l_method_source( 'src/Plugin.php', 'fulfillment_claim_seal' );
 v0216l_check( 'P8f fulfillment claim HMAC is covered by a reader lease and pre-use fence',

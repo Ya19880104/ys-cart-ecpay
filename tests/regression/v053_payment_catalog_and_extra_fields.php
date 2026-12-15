@@ -112,6 +112,7 @@ namespace YangSheep\YSCartEcpay\Support {
 
 namespace {
     $root = dirname(__DIR__, 2);
+    require_once $root . '/src/Support/EcpayAmount.php';
     require_once $root . '/src/Support/Utf8Text.php';
     require_once $root . '/src/Support/CheckMacValue.php';
     require_once $root . '/src/Payment/EcpayPaymentClient.php';

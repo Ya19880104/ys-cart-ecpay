@@ -46,7 +46,32 @@ namespace {
     }
 
     function apply_filters( string $tag, $value, ...$rest ) {
+        foreach ( $GLOBALS['ys_filter_callbacks'][ $tag ] ?? [] as $cb ) {
+            $value = $cb( $value, ...$rest );
+        }
         return $value;
+    }
+
+    function do_action( string $tag, ...$rest ): void {}
+
+    /** WP-CLI 的替身：記下印出的警告與訊息；error() 和真的一樣會中止，這裡用例外代替。 */
+    final class WP_CLI {
+        /** @var list<string> */
+        public static array $warnings = [];
+        /** @var list<string> */
+        public static array $logs = [];
+
+        public static function warning( string $message ): void {
+            self::$warnings[] = $message;
+        }
+
+        public static function log( string $message ): void {
+            self::$logs[] = $message;
+        }
+
+        public static function error( string $message ): void {
+            throw new \RuntimeException( $message );
+        }
     }
 
     function sanitize_text_field( $v ): string {
@@ -80,6 +105,8 @@ namespace {
         public string $prefix     = 'wp_';
         public string $last_error = '';
         public string|null|false $value = '{}';
+        /** true＝每次寫入都輸給別人（CAS 落敗），值不變。 */
+        public bool $lose_cas = false;
 
         public function prepare( string $sql, ...$args ): string {
             foreach ( $args as $a ) {
@@ -94,6 +121,9 @@ namespace {
         }
 
         public function query( string $sql ) {
+            if ( $this->lose_cas ) {
+                return 0;
+            }
             $where = strrpos( $sql, ' WHERE ' );
             $tail  = false === $where ? '' : substr( $sql, $where );
 
@@ -130,6 +160,7 @@ namespace YangSheep\Ecommerce\Utils {
         public static function error( string $c, string $m, array $x = [] ): void {}
         public static function warning( string $c, string $m, array $x = [] ): void {}
         public static function info( string $c, string $m, array $x = [] ): void {}
+        public static function debug( string $c, string $m, array $x = [] ): void {}
     }
 }
 
@@ -337,13 +368,15 @@ namespace {
 
     $bootstrap_src = (string) file_get_contents( dirname( __DIR__, 2 ) . '/ys-cart-ecpay.php' );
     $assert(
-		str_contains( $bootstrap_src, "define( 'YS_CART_ECPAY_REQUIRES_CORE', '2.67.11' );" ),
-		'(h) 宣告的最低核心版本是 2.67.11（attempt-safe callback 與 payable handoff 契約）'
+		str_contains( $bootstrap_src, "define( 'YS_CART_ECPAY_REQUIRES_CORE', '3.0.5' );" )
+		&& str_contains( $bootstrap_src, "define( 'YS_CART_ECPAY_RUNTIME_MIN_CORE', '2.67.11' );" ),
+		'(h) 宣告搭配核心 3.0.5；執行的最低門檻仍是 2.67.11（attempt-safe callback 與 payable handoff 契約）'
     );
 
     // 模擬 bootstrap 的常數（測試 process 不載入主檔；上一個斷言已證明主檔
     // 定義的就是這個值）。
-    define( 'YS_CART_ECPAY_REQUIRES_CORE', '2.67.11' );
+    define( 'YS_CART_ECPAY_REQUIRES_CORE', '3.0.5' );
+    define( 'YS_CART_ECPAY_RUNTIME_MIN_CORE', '2.67.11' );
 
     // 核心常數不存在（外掛單獨啟用、或核心未載入）→ met=false／core_missing，
     // 不得當成「可能沒問題」。
@@ -377,17 +410,18 @@ namespace {
     $assert(
         false === $gate_old['met']
         && 'core_too_old' === $gate_old['reason']
-		&& str_contains( $gate_old['message'], '2.67.11' ),
-        '(h4) 核心太舊 → core_too_old 且訊息帶出所需版本'
+		&& str_contains( $gate_old['message'], '需要 YS CART 3.0.5 以上（目前 2.56.12）' ),
+        '(h4) 核心太舊 → core_too_old 且訊息帶出要更新到的版本'
     );
 
-    // 版本足夠時的放行路徑：define 不可重定義，無法在同一 process 內模擬 2.67.11；
-    // 以來源斷言版本比較確實以 YS_CART_ECPAY_REQUIRES_CORE 為準（'<' 擋下、否則續行）。
+    // 版本足夠時的放行路徑：define 不可重定義，無法在同一 process 內模擬；以來源斷言擋下的門檻是
+    // YS_CART_ECPAY_RUNTIME_MIN_CORE。各版本核心的實際放行由 v060 以子行程逐一執行。
     $plugin_src = (string) file_get_contents( dirname( __DIR__, 2 ) . '/src/Plugin.php' );
     $assert(
         str_contains( $plugin_src, "defined( 'YS_CART_ECPAY_REQUIRES_CORE' ) ? YS_CART_ECPAY_REQUIRES_CORE" )
-        && str_contains( $plugin_src, "version_compare( (string) YS_ECOMMERCE_VERSION, \$required, '<' )" ),
-        '(h5) 版本比較以 YS_CART_ECPAY_REQUIRES_CORE 為準'
+        && str_contains( $plugin_src, "defined( 'YS_CART_ECPAY_RUNTIME_MIN_CORE' ) ? YS_CART_ECPAY_RUNTIME_MIN_CORE" )
+        && str_contains( $plugin_src, "version_compare( (string) YS_ECOMMERCE_VERSION, \$minimum, '<' )" ),
+        '(h5) 停用門檻以 YS_CART_ECPAY_RUNTIME_MIN_CORE 為準，訊息寫 YS_CART_ECPAY_REQUIRES_CORE'
     );
 
     $assert(
@@ -478,6 +512,155 @@ namespace {
         $mtn_1 === $derive( $attempt_a, 7, $other ),
         '(i5) 🔴 屬於別的 operation 的交易編號不得沿用'
     );
+
+    // ══ 核定的退款在本外掛沒有送出紀錄 ═══════════════════════════════════
+    //
+    // 先前那一筆還凍結時又送一次，或還沒寫下送出紀錄就中斷：YS CART 凍結了這個請求，本外掛沒有它的紀錄。先前本外掛這時什麼都不回報，
+    // YS CART 就當成沒有同步：指令其實已經解開凍結，畫面卻顯示「尚未解除凍結」，並以失敗結束。下面直接用核心的判讀重現。
+    require_once $core_root . '/src/Handlers/YSRefundHandler.php';
+    define( 'WP_CLI', true ); // 當成在命令列執行，看外掛印出的警告
+    $GLOBALS['ys_filter_callbacks']['ys_ec_refund_finalization_sync'] = [ [ Sync::class, 'on_core_resolved' ] ];
+    $core_judge = new ReflectionMethod( \YangSheep\Ecommerce\Handlers\YSRefundHandler::class, 'sync_provider_ledger' );
+
+    /** $core_over 改 YS CART 那一列；$detail_over 換掉 payment_detail 的欄位（預設＝本外掛沒有任何退款紀錄）。 */
+    $resolve = static function ( string $mark, array $core_over = [], array $detail_over = [] ) use ( $seed, $core_judge ): array {
+        global $wpdb;
+        $core_entry = array_merge( [
+            'gateway_id'             => 'ys_ec_ecpay_credit',
+            'amount'                 => 1000,
+            'status'                 => 'paid' === $mark ? 'provider_done' : 'aborted_provider_rejected',
+            'provider_done'          => 'paid' === $mark,
+            'finalized'              => 'aborted' === $mark,
+            'record_only'            => false,
+            'requires_provider_sync' => true,
+        ], $core_over );
+        $seed( $core_entry );
+        $wpdb->value = wp_json_encode( array_merge( json_decode( (string) $wpdb->value, true ), [ '_ys_ecpay_refunds' => [] ], $detail_over ) );
+        $before      = $wpdb->value;
+
+        \WP_CLI::$warnings = [];
+        $report  = Sync::on_core_resolved( [], 7, 'req-1', $mark, $core_entry );
+        $printed = \WP_CLI::$warnings;
+        $core    = $core_judge->invoke( null, 7, 'req-1', $mark, $core_entry );
+
+        return [
+            'report'    => $report,
+            'printed'   => $printed,
+            'core'      => $core,
+            'unchanged' => $before === $wpdb->value,
+        ];
+    };
+
+    // 記成已退款時，YS CART 已經把這筆記成退好了，本外掛卻沒有送出過它：要請人到綠界後台確認錢實際有沒有退，
+    // 並在命令列印出來（同步成功時 YS CART 不顯示外掛的回報）。
+    $no_attempt = [
+        'aborted' => '綠界外掛沒有這筆退款的送出紀錄。',
+        'paid'    => '綠界外掛沒有送出過這筆退款，請到綠界後台確認這筆錢實際有沒有退。',
+    ];
+    foreach ( [ 'aborted', 'paid' ] as $mark ) {
+        $r = $resolve( $mark );
+        $assert(
+            1 === count( $r['report'] ) && true === $r['report'][0]['success'] && 'ys_ec_ecpay_credit' === $r['report'][0]['gateway_id']
+            && $no_attempt[ $mark ] . '這筆沒有凍結要解除' === $r['report'][0]['message'] && $r['unchanged']
+            && ( 'paid' === $mark ? [ $r['report'][0]['message'] ] : [] ) === $r['printed'],
+            "(j1:{$mark}) [修前紅] 沒有送出紀錄、也沒有別筆凍結 → 照事實回報沒有凍結要解除，不寫入任何資料；記成已退款時請人到綠界後台確認，並在命令列印出來"
+        );
+        $assert(
+            true === $r['core']['ok'] && '' === $r['core']['warning'],
+            "(j2:{$mark}) [修前紅] YS CART 的判讀：同步成功，不顯示「尚未解除凍結」 — " . $r['core']['warning']
+        );
+    }
+
+    $r = $resolve( 'aborted', [], [ '_ys_ecpay_refunds' => [ 'old-req' => array_merge( $fingerprint, [ 'status' => 'failed' ] ) ] ] );
+    $assert( true === $r['core']['ok'], '(j3) [修前紅] 別筆已經有結果 → 不算凍結' );
+
+    // 真的還凍結：另一筆退款還沒有記下結果。維持失敗，但說明是哪一筆、怎麼處理。
+    foreach ( [ 'aborted', 'paid' ] as $mark ) {
+        $r       = $resolve( $mark, [], [ '_ys_ecpay_refunds' => [ 'old-req' => array_merge( $fingerprint, [ 'status' => 'pending' ] ) ] ] );
+        $command = "wp ys-cart refund-finalization resolve --order='7' --request='old-req' --mark='paid'";
+        $assert(
+            1 === count( $r['report'] ) && false === $r['report'][0]['success'] && $r['unchanged']
+            && str_starts_with( $r['report'][0]['message'], $no_attempt[ $mark ] )
+            && false === $r['core']['ok'] && str_contains( $r['core']['warning'], '另一筆退款（請求 old-req）' ) && str_contains( $r['core']['warning'], $command ),
+            "(j4:{$mark}) [修前紅] 另一筆還凍結 → 照樣回報失敗，寫明是哪一筆並附上指令"
+        );
+    }
+
+    // 下面這些都不能說「沒有送出紀錄」，或不是本外掛要回報的退款：照舊不回報。
+    $silent = [
+        '別的付款方式'         => [ 'aborted', [ 'gateway_id' => 'ys_ec_other_credit' ], [] ],
+        '舊紀錄沒有付款方式'   => [ 'aborted', [ 'gateway_id' => '' ], [] ],
+        '只記在訂單上的退款'   => [ 'paid', [ 'record_only' => true ], [] ],
+        '核定還沒有寫完整'     => [ 'aborted', [ 'finalized' => false ], [] ],
+        '核定狀態還在送出中'   => [ 'paid', [ 'status' => 'submitting' ], [] ],
+        '核定前後矛盾'         => [ 'aborted', [ 'provider_done' => true ], [] ],
+        '另外留有送出時的事實' => [ 'aborted', [], [ '_ys_ecpay_orphan_facts' => [ 'req-1' => [ [ 'phase' => 'done' ] ] ] ] ],
+        '這一筆的紀錄壞掉'     => [ 'aborted', [], [ '_ys_ecpay_refunds' => [ 'req-1' => 'broken' ] ] ],
+        '整份退款紀錄壞掉'     => [ 'aborted', [], [ '_ys_ecpay_refunds' => 'broken' ] ],
+    ];
+    foreach ( $silent as $label => [ $mark, $core_over, $detail_over ] ) {
+        $r = $resolve( $mark, $core_over, $detail_over );
+        $assert( [] === $r['report'] && $r['unchanged'], "(j5:{$label}) 不回報" );
+    }
+
+    // 另一筆還凍結、但它的請求編號格式不對：照樣回報失敗，不組指令。
+    $payloads = [ '分號' => 'old; rm -rf ~', '指令替換' => '$(id)', '反引號' => '`id`', '單引號' => "old' --mark='paid", '多塞參數' => 'old --mark=paid', '換行' => "old\nid", '中文' => '請求一' ];
+    foreach ( $payloads as $label => $bad ) {
+        $r       = $resolve( 'aborted', [], [ '_ys_ecpay_refunds' => [ $bad => array_merge( $fingerprint, [ 'status' => 'pending' ] ) ] ] );
+        $message = (string) ( $r['report'][0]['message'] ?? '' );
+        $assert(
+            1 === count( $r['report'] ) && false === $r['report'][0]['success'] && false === $r['core']['ok'] && $r['unchanged']
+            && str_contains( $message, '請求編號格式不對，請主機管理者到綠界後台核對後再處理。' )
+            && ! str_contains( $message, 'wp ys-' ) && ! str_contains( $message, $bad ) && ! str_contains( $r['core']['warning'], $bad ),
+            "(j6:{$label}) [修前紅] 另一筆的請求編號格式不對 → 照樣回報失敗，不組指令"
+        );
+    }
+
+    // 命令列的 resolve 子命令、CAS 落敗的回報也只放核對過的請求編號，參數加引號；格式不對就不組指令。
+    // 編號可能是操作者自己打的，也可能是後台退款 API 帶進來、寫進兩邊紀錄的。
+    $paid_entry = [ 'gateway_id' => 'ys_ec_ecpay_credit', 'amount' => 1000, 'status' => 'provider_done', 'provider_done' => true, 'finalized' => false, 'record_only' => false ];
+    $with_id    = static function ( string $request_id ) use ( $seed, $paid_entry ): void {
+        global $wpdb;
+        $seed( $paid_entry );
+        $detail                            = json_decode( (string) $wpdb->value, true );
+        $detail['_ys_ecpay_refunds']       = [ $request_id => $detail['_ys_ecpay_refunds']['req-1'] ];
+        $detail['_ys_refund_finalization'] = [ $request_id => $detail['_ys_refund_finalization']['req-1'] ];
+        $wpdb->value                       = wp_json_encode( $detail );
+    };
+    $cli_resolve = static function ( string $request_id ) use ( $with_id ): string {
+        $with_id( $request_id );
+        try {
+            ( new Sync() )->resolve( [], [ 'order' => '7', 'request' => $request_id, 'mark' => 'done' ] );
+        } catch ( \RuntimeException $stop ) {
+            return $stop->getMessage();
+        }
+        return '（沒有中止）';
+    };
+    $cas_lost = static function ( string $request_id ) use ( $with_id, $snapshot ): string {
+        global $wpdb;
+        $with_id( $request_id );
+        $wpdb->lose_cas = true;
+        $r = Sync::on_core_resolved( [], 7, $request_id, 'paid', $snapshot );
+        return 1 === count( $r ) && false === $r[0]['success'] ? (string) $r[0]['message'] : '（沒有回報失敗）';
+    };
+    $assert(
+        str_contains( $cli_resolve( 'req-1' ), PHP_EOL . "  wp ys-cart refund-finalization resolve --order='7' --request='req-1' --mark='paid'" . PHP_EOL ),
+        '(j7) [修前紅] resolve 子命令：請求編號格式對 → 印出加了引號的 YS CART 核定指令'
+    );
+    $assert(
+        str_ends_with( $cas_lost( 'req-1' ), "請重新執行 wp ys-cart refund-finalization resolve --order='7' --request='req-1' --mark='paid'" ),
+        '(j8) [修前紅] CAS 落敗：請求編號格式對 → 附上加了引號的 YS CART 核定指令'
+    );
+    $more = [ '管線' => 'old | cat /etc/passwd', '且' => 'old && id', '重導' => 'old>/tmp/x', '開頭是減號' => '-old', '太長' => str_repeat( 'a', 192 ) ];
+    foreach ( $payloads + $more as $label => $bad ) {
+        foreach ( [ 'j9' => $cli_resolve( $bad ), 'j10' => $cas_lost( $bad ) ] as $cell => $message ) {
+            $assert(
+                str_contains( $message, '請求編號格式不對，請主機管理者到綠界後台核對後再處理。' ) && ! str_contains( $message, $bad )
+                && 1 !== preg_match( '/wp ys-cart refund-finalization resolve --/', $message ),
+                "({$cell}:{$label}) [修前紅] " . ( 'j9' === $cell ? 'resolve 子命令' : 'CAS 落敗' ) . '：請求編號格式不對 → 不組指令'
+            );
+        }
+    }
 
     echo "\ncore sync tuple + bootstrap gate: {$pass} PASS / {$fail} FAIL\n";
     exit( $fail > 0 ? 1 : 0 );

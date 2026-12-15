@@ -15,6 +15,7 @@ use YangSheep\Ecommerce\Services\Payment\YSSavedCardChargePolicy;
 use YangSheep\Ecommerce\Utils\YSLogger;
 use YangSheep\YSCartEcpay\Ecpg\EcpgClient;
 use YangSheep\YSCartEcpay\Ecpg\EcpgOrderContext;
+use YangSheep\YSCartEcpay\Support\EcpayAmount;
 use YangSheep\YSCartEcpay\Support\OrderPaymentDetail;
 use YangSheep\YSCartEcpay\Support\Settings;
 
@@ -96,10 +97,10 @@ final class EcpayEcpgCreditGateway extends EcpayGatewayBase implements YSOrderSc
 	public function process_payment( int $order_id ): array {
 		$order = YSOrder::find( $order_id );
 		if ( ! $order ) {
-			return $this->rejected_terminal( __( '找不到訂單。', 'ys-cart-ecpay' ) );
+			return $this->rejected_terminal( __( '找不到這張訂單，付款沒有送出，也沒有扣款。請重新整理頁面後再結帳。', 'ys-cart-ecpay' ) );
 		}
 		if ( ! Settings::has_payment_credentials() ) {
-			return $this->rejected_terminal( __( '綠界金流設定尚未完成。', 'ys-cart-ecpay' ) );
+			return $this->rejected_terminal( __( '綠界金流設定不完整，付款沒有送出，也沒有扣款。請改用其他付款方式。', 'ys-cart-ecpay' ) );
 		}
 
 		$payment_detail_before = OrderPaymentDetail::read( $order_id );
@@ -108,19 +109,19 @@ final class EcpayEcpgCreditGateway extends EcpayGatewayBase implements YSOrderSc
 				'success'   => false,
 				'outcome'   => 'provider_unavailable',
 				'retryable' => true,
-				'message'   => __( '無法讀取訂單付款紀錄，已中止；請重新整理後再試一次。', 'ys-cart-ecpay' ),
+				'message'   => __( '這次沒有讀到這張訂單的付款紀錄，付款沒有送出，也沒有扣款。請重新整理頁面後再結帳。', 'ys-cart-ecpay' ),
 			];
 		}
 
 		$merchant_trade_no = $this->make_merchant_trade_no( $order_id, $payment_detail_before );
 		if ( '' === $merchant_trade_no ) {
 			YSLogger::error( 'ecpay', 'CRITICAL: 無法導出穩定的交易識別，拒絕開啟站內付付款頁', [ 'order_id' => $order_id ] );
-			return $this->rejected_terminal( __( '付款流程未正確開始（缺少交易識別），請重新整理後再試一次。', 'ys-cart-ecpay' ) );
+			return $this->rejected_terminal( __( '這次沒有產生綠界訂單編號，付款沒有送出，也沒有扣款。請重新整理頁面後再結帳，或改用其他付款方式。', 'ys-cart-ecpay' ) );
 		}
 
 		$amount = EcpgOrderContext::canonical_amount( $order->total ?? null );
 		if ( null === $amount || $amount <= 0 ) {
-			return $this->rejected_terminal( __( '訂單金額必須為正整數新台幣，已拒絕建立付款。', 'ys-cart-ecpay' ) );
+			return $this->rejected_terminal( __( '訂單金額不是大於 0 的整數（新台幣），綠界不能收這筆款項，付款沒有送出，也沒有扣款。請改用其他付款方式。', 'ys-cart-ecpay' ) );
 		}
 
 		$flow      = EcpgOrderContext::flow_for( $order );
@@ -140,7 +141,7 @@ final class EcpayEcpgCreditGateway extends EcpayGatewayBase implements YSOrderSc
 		$bound = OrderPaymentDetail::read( $order_id );
 		$fingerprint = is_array( $bound ) ? EcpayPaymentAttempt::browser_fingerprint( $bound ) : '';
 		if ( '' === $fingerprint ) {
-			return $this->rejected_terminal( __( '付款嘗試識別無法確認，未交付付款頁。', 'ys-cart-ecpay' ) );
+			return $this->rejected_terminal( __( '沒有讀回這次的付款資料，付款沒有送出，也沒有扣款。請重新整理頁面後再結帳，或改用其他付款方式。', 'ys-cart-ecpay' ) );
 		}
 
 		return [
@@ -171,12 +172,12 @@ final class EcpayEcpgCreditGateway extends EcpayGatewayBase implements YSOrderSc
 		YSOrder::forget( $order_id );
 		$order = YSOrder::find( $order_id );
 		if ( ! $order || 'pending' !== (string) ( $order->status ?? '' ) ) {
-			return $this->rejected_terminal( '續訂單狀態不允許自動扣款。' );
+			return $this->rejected_terminal( '沒有讀到續訂單，或續訂單目前的狀態不是待付款，這次沒有送出扣款。請重新整理訂單頁，核對這張訂單的付款狀態。' );
 		}
 
 		$subscription = YSSubscription::find( $subscription_id );
 		if ( ! $subscription ) {
-			return $this->rejected_terminal( '訂閱不存在。' );
+			return $this->rejected_terminal( '這次沒有讀到訂閱資料，沒有送出扣款。請重新整理訂單頁後再操作一次，或改用人工付款。' );
 		}
 
 		$customer_id = (int) ( $subscription->customer_id ?? 0 );
@@ -194,7 +195,7 @@ final class EcpayEcpgCreditGateway extends EcpayGatewayBase implements YSOrderSc
 			$this->get_id()
 		);
 		if ( ! is_array( $authority ) ) {
-			$rejected         = $this->rejected_terminal( '無法確認綁定信用卡的擁有者或 Token。' );
+			$rejected         = $this->rejected_terminal( '沒有讀到這筆訂閱可以扣款的綁定信用卡，這次沒有送出扣款。請會員重新綁定信用卡，或改用人工付款。' );
 			$rejected['code'] = 'saved_card_owner_or_token_unavailable';
 			return $rejected;
 		}
@@ -203,7 +204,7 @@ final class EcpayEcpgCreditGateway extends EcpayGatewayBase implements YSOrderSc
 		if ( (int) ( $authority['card_id'] ?? 0 ) !== $card_id
 			|| '' === $bind_card_id
 			|| 1 !== preg_match( '/^[0-9a-f]{64}$/D', $token_hash ) ) {
-			$rejected         = $this->rejected_terminal( '綁定信用卡權威資料不完整。' );
+			$rejected         = $this->rejected_terminal( '讀到的綁定信用卡資料不完整，這次沒有送出扣款。請會員重新綁定信用卡，或改用人工付款。' );
 			$rejected['code'] = 'saved_card_authority_malformed';
 			return $rejected;
 		}
@@ -211,14 +212,14 @@ final class EcpayEcpgCreditGateway extends EcpayGatewayBase implements YSOrderSc
 		$order_amount     = EcpgOrderContext::canonical_amount( $order->total ?? null );
 		$requested_amount = EcpgOrderContext::canonical_amount( $override_amount );
 		if ( null === $order_amount || null === $requested_amount || $order_amount <= 0 ) {
-			return $this->rejected_terminal( '續訂單金額無法由綠界精確表示。' );
+			return $this->rejected_terminal( '續訂單金額不是大於 0 的整數，綠界不能扣這筆款項，這次沒有送出扣款。請核對續訂單金額，或改用人工付款。' );
 		}
 		if ( $order_amount !== $requested_amount ) {
-			return $this->rejected_terminal( '續訂扣款金額與本期訂單不一致。' );
+			return $this->rejected_terminal( '這次要扣的金額和續訂單金額不同，這次沒有送出扣款。請核對續訂單金額後，改用人工付款。' );
 		}
 
 		if ( ! YSPaymentDispatch::bind_renewal_token_identity_from_context( $card_id, $token_hash ) ) {
-			$rejected         = $this->rejected_terminal( '續訂卡片權威無法固定，未送出任何扣款。' );
+			$rejected         = $this->rejected_terminal( '這次扣款用的卡片沒有記到續訂單上，這次沒有送出扣款。請重新整理訂單頁，核對會員的綁定信用卡，或改用人工付款。' );
 			$rejected['code'] = 'renewal_card_identity_conflict';
 			return $rejected;
 		}
@@ -226,15 +227,15 @@ final class EcpayEcpgCreditGateway extends EcpayGatewayBase implements YSOrderSc
 		$baseline = is_string( $order->payment_detail ?? null ) ? json_decode( (string) $order->payment_detail, true ) : [];
 		// 空物件 `{}` 解成 []，而 array_is_list([]) 為 true——空的付款明細不是「無法解讀」。
 		if ( ! is_array( $baseline ) || ( [] !== $baseline && array_is_list( $baseline ) ) ) {
-			return $this->rejected_terminal( '續訂付款資料無法解讀。' );
+			return $this->rejected_terminal( '續訂單的付款資料格式不對，這次沒有送出扣款。請先到綠界後台核對這張續訂單有沒有扣款，再改用人工付款。' );
 		}
 		$merchant_trade_no = $this->make_merchant_trade_no( $order_id, $baseline );
 		if ( '' === $merchant_trade_no ) {
-			return $this->rejected_terminal( '付款流程缺少穩定交易識別。' );
+			return $this->rejected_terminal( '這次沒有產生綠界訂單編號，沒有送出扣款。請改用人工付款。' );
 		}
 		if ( isset( $baseline['mer_trade_no'] )
 			&& ( ! is_string( $baseline['mer_trade_no'] ) || ! hash_equals( $baseline['mer_trade_no'], $merchant_trade_no ) ) ) {
-			return $this->rejected_terminal( '續訂交易識別已被其他付款嘗試占用。' );
+			return $this->rejected_terminal( '續訂單上已經有另一個綠界訂單編號，這次沒有送出扣款。請先到綠界後台核對那一筆有沒有扣款，再決定要不要改用人工付款。' );
 		}
 
 		$member_id     = EcpgOrderContext::member_id( $customer_id );
@@ -266,7 +267,8 @@ final class EcpayEcpgCreditGateway extends EcpayGatewayBase implements YSOrderSc
 		$order_info = is_array( $data['OrderInfo'] ?? null ) ? $data['OrderInfo'] : [];
 		$card_info  = is_array( $data['CardInfo'] ?? null ) ? $data['CardInfo'] : [];
 		$trade_no   = trim( (string) ( $order_info['TradeNo'] ?? '' ) );
-		$trade_amt  = $order_info['TradeAmt'] ?? $card_info['Amount'] ?? null;
+		$has_amount = array_key_exists( 'TradeAmt', $order_info ) || array_key_exists( 'Amount', $card_info );
+		$trade_amt  = EcpayAmount::from_wire( $order_info['TradeAmt'] ?? $card_info['Amount'] ?? null );
 		$dto        = YSPaymentDetailDTO::from_legacy_array( [
 			'payment_type'     => 'credit_card',
 			'trade_status'     => (string) ( $order_info['TradeStatus'] ?? '' ),
@@ -278,13 +280,14 @@ final class EcpayEcpgCreditGateway extends EcpayGatewayBase implements YSOrderSc
 			'card_4no'         => (string) ( $card_info['Card4No'] ?? '' ),
 			'card_6no'         => (string) ( $card_info['Card6No'] ?? '' ),
 			'auth_code'        => (string) ( $card_info['AuthCode'] ?? '' ),
-			'paid_amount'      => is_numeric( $trade_amt ) ? (float) $trade_amt : 0.0,
+			'paid_amount'      => (float) ( $trade_amt ?? 0 ),
 		], $this->get_id() );
 
 		if ( EcpgClient::OUTCOME_SUCCESS === $result['outcome'] ) {
 			$trade_status = EcpgClient::trade_status( $data );
 			// 成功＝有交易編號、已付款、沒有被要求 3D（Need3D=0 不該出現，出現即結果不明）。
-			if ( '' === $trade_no || ( null !== $trade_status && '1' !== $trade_status ) || '' !== EcpgClient::three_d_url( $data ) ) {
+			if ( '' === $trade_no || ( $has_amount && null === $trade_amt )
+				|| ( null !== $trade_status && '1' !== $trade_status ) || '' !== EcpgClient::three_d_url( $data ) ) {
 				return [
 					'success'               => false,
 					'indeterminate'         => true,
@@ -292,7 +295,7 @@ final class EcpayEcpgCreditGateway extends EcpayGatewayBase implements YSOrderSc
 					'provider_operation_id' => $merchant_trade_no,
 					self::RESULT_DETAIL_KEY => $dto,
 					'provider_data'         => $data,
-					'message'               => '綠界回應成功但缺少已付款證據，待查單確認。',
+					'message'               => '綠界接受了這次續約扣款要求，但回覆裡沒有完整的已付款資料（交易編號、金額、付款狀態），或要求 3D 驗證。請不要再次扣款，請到綠界後台核對這筆扣款。',
 				];
 			}
 			$response = [
@@ -305,10 +308,26 @@ final class EcpayEcpgCreditGateway extends EcpayGatewayBase implements YSOrderSc
 				'provider_data'         => $data,
 				'message'               => '',
 			];
-			if ( is_numeric( $trade_amt ) ) {
+			if ( null !== $trade_amt ) {
 				$response['reported_paid_amount'] = (float) $trade_amt;
 			}
 			return $response;
+		}
+
+		// 續扣送 Need3D=0，綠界仍回非空 ThreeDURL 時 RtnCode 可能不是 1（綠界官方 ECPay-API-Skill 文件 guides/
+		// 02-payment-ecpg.md:870-871、15-troubleshooting.md:455），這不是拒付證據。回結果不明：核心
+		// coordinator 只在 indeterminate=false 時標拒付；indeterminate=true 時把 dispatch 標成
+		// indeterminate、不開新的扣款，等綠界回呼或對帳收斂。
+		if ( '' !== EcpgClient::three_d_url( $data ) ) {
+			return [
+				'success'               => false,
+				'indeterminate'         => true,
+				'gateway_trade_no'      => $trade_no,
+				'provider_operation_id' => $merchant_trade_no,
+				self::RESULT_DETAIL_KEY => $dto,
+				'provider_data'         => $data,
+				'message'               => '綠界要求 3D 驗證，這筆續約扣款沒有收到付款完成的結果。請不要再次扣款，請到綠界後台核對這筆扣款。',
+			];
 		}
 
 		return [
@@ -318,7 +337,9 @@ final class EcpayEcpgCreditGateway extends EcpayGatewayBase implements YSOrderSc
 			'provider_operation_id' => $merchant_trade_no,
 			self::RESULT_DETAIL_KEY => $dto,
 			'provider_data'         => $data,
-			'message'               => '續約扣款失敗：' . (string) ( $result['message'] ?? '金流回應異常' ),
+			'message'               => EcpgClient::OUTCOME_INDETERMINATE === $result['outcome']
+				? '向綠界送出續約扣款要求時，沒有收到可以採用的付款結果。請不要再次扣款，請到綠界後台核對這筆扣款。' . (string) ( $result['message'] ?? '' )
+				: '續約扣款失敗：' . (string) ( $result['message'] ?? '綠界沒有附上原因。' ),
 		];
 	}
 

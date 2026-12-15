@@ -57,6 +57,22 @@ namespace {
 	function wp_remote_post( string $url, array $args ) {
 		$sent = json_decode( (string) ( $args['body'] ?? '' ), true );
 		$data = is_array( $sent ) ? \YangSheep\YSCartEcpay\Ecpg\EcpgAesCodec::decrypt( (string) ( $sent['Data'] ?? '' ), 'pwFHCqoQZGmho4w6', 'EkRm7iFT261dpevs' ) : null;
+		if ( str_ends_with( $url, '/1.0.0/Cashier/QueryTrade' ) ) {
+			// v0.5.14（H-4）：ReturnURL／OrderResultURL 改狀態前先查單。綠界的真實狀態預設為「已付款且與夾具相符」，
+			// 失敗情境以 $GLOBALS['ys_query_trade_status'] 指定；查單的各種不符與不明由 v071 驗。
+			ys_mark( 'query:' . json_encode( [ 'url' => $url, 'data' => $data ] ) );
+			// 整合（27db9384 的 --amount-contract 併入候選線）：查單金額預設 1290（夾具訂單），A11 的 90 元訂單以
+			// $GLOBALS['ys_query_trade_amount'] 指定。
+			$query_amount = (int) ( $GLOBALS['ys_query_trade_amount'] ?? 1290 );
+			$query = [
+				'RtnCode'    => 1,
+				'RtnMsg'     => 'Success',
+				'MerchantID' => '3002607',
+				'OrderInfo'  => [ 'MerchantTradeNo' => (string) ( $data['MerchantTradeNo'] ?? '' ), 'TradeNo' => '2609101200001234', 'TradeAmt' => $query_amount, 'PaymentType' => 'Credit', 'TradeStatus' => (string) ( $GLOBALS['ys_query_trade_status'] ?? '1' ) ],
+				'CardInfo'   => [ 'AuthCode' => '777777', 'Gwsr' => 12345678, 'Amount' => $query_amount, 'Eci' => 5, 'Card6No' => '431195', 'Card4No' => '2222' ],
+			];
+			return [ 'code' => 200, 'body' => json_encode( [ 'MerchantID' => '3002607', 'RpHeader' => [ 'Timestamp' => 1234564848 ], 'TransCode' => 1, 'TransMsg' => 'Success', 'Data' => \YangSheep\YSCartEcpay\Ecpg\EcpgAesCodec::encrypt( $query, 'pwFHCqoQZGmho4w6', 'EkRm7iFT261dpevs' ) ] ) ];
+		}
 		ys_mark( 'remote:' . json_encode( [ 'url' => $url, 'data' => $data ] ) );
 		if ( ! empty( $GLOBALS['ys_rotate_credentials_after_response'] ) ) {
 			\YangSheep\YSCartEcpay\Support\Settings::$credentials = [
@@ -134,11 +150,16 @@ namespace YangSheep\Ecommerce\Models {
 }
 
 namespace YangSheep\Ecommerce\DTOs {
-	final class YSPaymentDetailDTO {
-		public function __construct( public array $fields ) {}
-		public static function from_legacy_array( array $stored, string $hint = '' ): self { return new self( $stored ); }
-		public function get( string $key, $default = null ) { return $this->fields[ $key ] ?? $default; }
-		public function get_gateway_trade_no(): string { return (string) ( $this->fields['gateway_trade_no'] ?? '' ); }
+	if ( '--amount-contract' === ( $argv[1] ?? '' ) && isset( $argv[2] ) ) {
+		require_once $argv[2] . '/src/Enums/YSPaymentType.php';
+		require_once $argv[2] . '/src/DTOs/YSPaymentDetailDTO.php';
+	} else {
+		final class YSPaymentDetailDTO {
+			public function __construct( public array $fields ) {}
+			public static function from_legacy_array( array $stored, string $hint = '' ): self { return new self( $stored ); }
+			public function get( string $key, $default = null ) { return $this->fields[ $key ] ?? $default; }
+			public function get_gateway_trade_no(): string { return (string) ( $this->fields['gateway_trade_no'] ?? '' ); }
+		}
 	}
 }
 
@@ -149,7 +170,8 @@ namespace YangSheep\Ecommerce\Services\Payment {
 		public static array $calls = [];
 		private static function transition( string $kind, int $order_id, object $detail, string $reason, ?callable $guard, array $options, array $scripted ): array {
 			$current = \YangSheep\YSCartEcpay\Support\OrderPaymentDetail::read( $order_id ) ?? [];
-			self::$calls[] = [ $kind, $order_id, $detail->fields, $reason, $guard, $options ];
+			$fields = method_exists( $detail, 'to_array' ) ? $detail->to_array() : $detail->fields;
+			self::$calls[] = [ $kind, $order_id, $fields, $reason, $guard, $options ];
 			if ( null !== $guard && ! $guard( $current ) ) {
 				return [ 'success' => false, 'retryable' => false, 'outcome' => 'stale', 'from' => 'pending' ];
 			}
@@ -167,7 +189,7 @@ namespace YangSheep\Ecommerce\Services\Payment {
 		}
 		public static function mark_paid( int $order_id, object $detail, string $reason = '', ?callable $guard = null, array $options = [] ): array {
 			$result = self::transition( 'paid', $order_id, $detail, $reason, $guard, $options, self::$paid_result );
-			\ys_mark( 'paid:' . json_encode( [ 'order' => $order_id, 'reason' => $reason, 'trade_no' => $detail->fields['trade_no'] ?? null, 'paid_amount' => $detail->fields['paid_amount'] ?? null ] ) );
+			\ys_mark( 'paid:' . json_encode( [ 'order' => $order_id, 'reason' => $reason, 'trade_no' => $detail->get( 'trade_no' ), 'paid_amount' => $detail->get( 'paid_amount' ) ] ) );
 			return $result;
 		}
 		public static function mark_failed( int $order_id, object $detail, string $reason = '', string $target = 'failed', ?callable $guard = null, array $options = [] ): array {
@@ -214,7 +236,7 @@ namespace YangSheep\Ecommerce\Utils {
 	final class YSLogger {
 		public static array $entries = [];
 		public static function error( string $c, string $m, array $ctx = [] ): void { self::$entries[] = [ 'error', $m ]; \ys_mark( 'log:error:' . $m ); }
-		public static function warning( string $c, string $m, array $ctx = [] ): void { self::$entries[] = [ 'warning', $m ]; \ys_mark( 'log:warning:' . $m ); }
+		public static function warning( string $c, string $m, array $ctx = [] ): void { self::$entries[] = [ 'warning', $m ]; \ys_mark( 'log:warning:' . $m ); \ys_mark( 'logctx:warning:' . json_encode( [ $m, $ctx ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES ) ); }
 		public static function info( string $c, string $m, array $ctx = [] ): void { self::$entries[] = [ 'info', $m ]; }
 	}
 }
@@ -223,27 +245,35 @@ namespace YangSheep\YSCartEcpay\Support {
 	final class Settings {
 		public static array $credentials = [ 'test_mode' => true, 'merchant_id' => '3002607', 'hash_key' => 'pwFHCqoQZGmho4w6', 'hash_iv' => 'EkRm7iFT261dpevs' ];
 		public static function payment_credentials(): array { return self::$credentials; }
+		public static function payment_query_endpoint(): string { return 'https://gateway.invalid/query'; }
+		public static function payment_credit_query_endpoint(): string { return 'https://gateway.invalid/credit-query'; }
 	}
 	final class ProviderMaintenanceLock {
 		public static function reader_lease(): ?object { return (object) [ 'token' => 'fixture-lease' ]; }
 		public static function reader_fence( string $token ): bool { return true; }
 	}
 	final class FakeWrite {
-		public function __construct( private bool $persisted ) {}
+		public function __construct( private bool $persisted, private string $outcome = 'updated' ) {}
 		public function is_persisted(): bool { return $this->persisted; }
+		public function get_outcome(): string { return $this->persisted ? $this->outcome : 'db_error'; }
 		public function to_log_context(): array { return []; }
 	}
 	final class OrderPaymentDetail {
 		public static array $details = [];
 		public static bool $persist = true;
 		public static function read( int $order_id ): ?array { return self::$details[ $order_id ] ?? []; }
-		public static function mutate( int $order_id, callable $mutator ): FakeWrite {
-			$next = $mutator( self::$details[ $order_id ] ?? [] );
-			if ( is_array( $next ) && self::$persist ) {
+		public static function mutate( int $order_id, callable $mutator, ?int $max_attempts = null, bool $ambient_dispatch_guard = true, array $columns = [], ?string $expected_status = null, array $compare_columns = [], array $expected_column_values = [] ): FakeWrite {
+			unset( $max_attempts, $ambient_dispatch_guard, $columns, $compare_columns, $expected_column_values );
+			$row = \YangSheep\Ecommerce\Models\YSOrder::$orders[$order_id] ?? null;
+			if ( null !== $expected_status && ( ! is_object( $row ) || $expected_status !== $row->status ) ) { return new FakeWrite( false ); }
+			$old = self::$details[ $order_id ] ?? []; $decision = null;
+			$next = $mutator( $old, 1, $decision, $row );
+			$persisted = is_array( $next ) && self::$persist;
+			if ( $persisted ) {
 				self::$details[ $order_id ] = $next;
 				\ys_mark( 'detail:' . json_encode( $next ) );
 			}
-			return new FakeWrite( self::$persist );
+			return new FakeWrite( $persisted, $next === $old ? 'no_op' : 'updated' );
 		}
 	}
 	final class ScalarColumnWriter {
@@ -346,9 +376,20 @@ namespace YangSheep\YSCartEcpay\Payment {
 			self::$authorization['state'] = 'sent';
 			return true;
 		}
-		public static function claim_browser_result_handoff( int $order_id, string $gateway_id, string $browser_mtn, string $fingerprint, string $nonce, string $credential_merchant, string $environment, string $reported_merchant, string $reported_mtn, int $reported_amount ): bool {
+		// CTRL1015-ECPAY-0514-T1-RCA：$reported_amount 為 null＝綠界回應沒帶金額（官方 3D 回應形狀），
+		// 改用付款嘗試自己記錄的 ecpay_charged_amount；有帶金額時照舊必須與記錄相等。
+		// CTRL1015-ECPAY-0514-T1-RCA 續：拒絕時以 $reason 回報固定代碼；替身一律回 $handoff_reason。
+		public static string $handoff_reason = 'attempt_mismatch';
+		public static function claim_browser_result_handoff( int $order_id, string $gateway_id, string $browser_mtn, string $fingerprint, string $nonce, string $credential_merchant, string $environment, string $reported_merchant, string $reported_mtn, ?int $reported_amount, ?string &$reason = null ): bool {
 			\ys_mark( 'handoff:' . json_encode( [ $order_id, $gateway_id, $browser_mtn, $fingerprint, $nonce, $credential_merchant, $environment, $reported_merchant, $reported_mtn, $reported_amount ] ) );
+			$reason = self::$handoff_reason;
+			// 續四：與 production 同一條送出前檢查（回報金額不是 null 且 <= 0 → amount_invalid）。
+			if ( null !== $reported_amount && $reported_amount <= 0 ) {
+				$reason = 'amount_invalid';
+				return false;
+			}
 			$detail = OrderPaymentDetail::read( $order_id );
+			$recorded = is_array( $detail ) ? (int) ( $detail['ecpay_charged_amount'] ?? 0 ) : 0;
 			if ( ! self::$handoff_allowed
 				|| ! is_array( $detail )
 				|| ! self::browser_owner_matches( $detail, $order_id, $gateway_id, $browser_mtn, $fingerprint )
@@ -358,10 +399,16 @@ namespace YangSheep\YSCartEcpay\Payment {
 				|| 'stage' !== $environment
 				|| ! hash_equals( '3002607', $reported_merchant )
 				|| ! hash_equals( $browser_mtn, $reported_mtn )
-				|| (int) ( $detail['ecpay_charged_amount'] ?? 0 ) !== $reported_amount ) {
+				|| $recorded <= 0 ) {
+				return false;
+			}
+			// 續四：與 production CAS 內同一條（回報金額不等於記錄金額 → amount_mismatch）。
+			if ( null !== $reported_amount && $recorded !== $reported_amount ) {
+				$reason = 'amount_mismatch';
 				return false;
 			}
 			self::$authorization['state'] = 'handed_off';
+			$reason = '';
 			return true;
 		}
 		public static function release_browser_authorization( int $order_id, string $gateway_id, string $mtn, string $fingerprint, string $nonce ): bool {
@@ -377,6 +424,9 @@ namespace {
 	$root = str_replace( '\\', '/', dirname( __DIR__, 2 ) );
 	require_once $root . '/src/Support/Utf8Text.php';
 	require_once $root . '/src/Support/CheckMacValue.php';
+	require_once $root . '/src/Support/HttpFormClient.php';
+	require_once $root . '/src/Support/EcpayAmount.php';
+	require_once $root . '/src/Support/InboundVerification.php';
 	require_once $root . '/src/Payment/EcpayPaymentClient.php';
 	require_once $root . '/src/Ecpg/EcpgAesCodec.php';
 	require_once $root . '/src/Ecpg/EcpgClient.php';
@@ -403,6 +453,42 @@ namespace {
 	$IV  = 'EkRm7iFT261dpevs';
 	$MTN = 'YSABCDEF1234567890';
 	$AFP = substr( hash( 'sha256', 'fixture|' . $MTN ), 0, 32 );
+	// CTRL1015-ECPAY-0514-T1-RCA 續：3D 網址必須是 https 且主機在綠界官方網域內（夾具是 stage），
+	// 原本的 https://3d.example/authorize 夾具改用綠界 stage 網域。
+	$THREE_D_URL = 'https://ecpg-stage.ecpay.com.tw/Fixture/ThreeD/Authorize';
+	// CTRL1015-ECPAY-0514-T1-RCA 續二：主機只要求以「.ecpay.com.tw」結尾（點號邊界），不寫死主機名；
+	// 夾具憑證是 stage，live 主機或沒列過的子網域也要放行，環境仍由交付檢查的商店代號與環境固定。
+	$ALLOWED_THREE_D_URLS = [
+		'confirm-3d-url-subdomain' => 'https://3ds-acs.ecpay.com.tw/Fixture/ThreeD/Authorize',
+		'confirm-3d-url-live-host' => 'https://ecpg.ecpay.com.tw/Fixture/ThreeD/Authorize',
+	];
+	// CTRL1015-ECPAY-0514-T1-RCA 續四：DEV R2（訂單 987654710、90 元）在 /ecpg/confirm 記 amount_invalid。
+	// 綠界規格 OrderInfo.TradeAmt 型別是 Int（.claude/skills/ecpay/guides/02-payment-ecpg.md:739；:825 範例
+	// "TradeAmt": 100、:837 CardInfo "Amount": 100）。以下各格的付款嘗試記錄金額都是 90，3D 回應的金額欄位
+	// 換成不同形狀；子程序以 array_replace_recursive 疊到官方 3D 形狀上（值為 null 表示鍵存在、值是 JSON null）。
+	$AMOUNT_CELLS = [
+		'confirm-3d-amount-int'            => [ 'OrderInfo' => [ 'TradeAmt' => 90 ] ],
+		'confirm-3d-amount-digit-string'   => [ 'OrderInfo' => [ 'TradeAmt' => '90' ] ],
+		'confirm-3d-amount-leading-zero'   => [ 'OrderInfo' => [ 'TradeAmt' => '090' ] ],
+		'confirm-3d-amount-null'           => [ 'OrderInfo' => [ 'TradeAmt' => null ] ],
+		'confirm-3d-amount-card-fallback'  => [ 'OrderInfo' => [ 'TradeAmt' => null ], 'CardInfo' => [ 'Amount' => 90 ] ],
+		'confirm-3d-amount-decimal-string' => [ 'OrderInfo' => [ 'TradeAmt' => '90.00' ] ],
+		// JSON 數字 90.00：json_encode 不會產生這個寫法（90.0 會寫成 90），子程序改寫 JSON 文字後自己加密。
+		'confirm-3d-amount-json-decimal'   => [ 'OrderInfo' => [ 'TradeAmt' => '__JSON_NUMBER__' ] ],
+		'confirm-3d-amount-float'          => [ 'OrderInfo' => [ 'TradeAmt' => 90.5 ] ],
+		'confirm-3d-amount-fraction'       => [ 'OrderInfo' => [ 'TradeAmt' => '90.5' ] ],
+		'confirm-3d-amount-negative'       => [ 'OrderInfo' => [ 'TradeAmt' => -90 ] ],
+		'confirm-3d-amount-zero-int'       => [ 'OrderInfo' => [ 'TradeAmt' => 0 ] ],
+		'confirm-3d-amount-empty'          => [ 'OrderInfo' => [ 'TradeAmt' => '' ] ],
+		'confirm-3d-amount-non-numeric'    => [ 'OrderInfo' => [ 'TradeAmt' => 'NT$90' ] ],
+		'confirm-3d-amount-mismatch'       => [ 'OrderInfo' => [ 'TradeAmt' => 990 ] ],
+		'confirm-3d-amount-both-fields'    => [ 'OrderInfo' => [ 'TradeAmt' => 0 ], 'CardInfo' => [ 'Amount' => 90 ] ],
+		// 續五（主控裁定）：帶通過網址驗證的 ThreeDURL 時，金額 0（int 0 或只含 0 的字串）視同沒回報、跳過這個欄位，
+		// 照 TradeAmt → CardInfo.Amount 的順序往下取；都沒有就改用付款嘗試記錄的金額。字串 "0" 見 B27。
+		'confirm-3d-amount-zero-padded'    => [ 'OrderInfo' => [ 'TradeAmt' => '000' ] ],
+		'confirm-3d-amount-zero-rtn0'      => [ 'RtnCode' => 0, 'RtnMsg' => '請進行 3D 驗證', 'OrderInfo' => [ 'TradeAmt' => 0 ], 'CardInfo' => [ 'Amount' => 0 ] ],
+		'confirm-3d-amount-zero-then-mismatch' => [ 'OrderInfo' => [ 'TradeAmt' => 0 ], 'CardInfo' => [ 'Amount' => 80 ] ],
+	];
 
 	$make_order = static function ( int $customer_id = 7, string $status = 'pending', int $charged = 1290 ) use ( $MTN ): object {
 		$detail = [ 'mer_trade_no' => $MTN, 'ecpay_merchant_trade_no' => $MTN, 'ecpay_charged_amount' => $charged, 'payment_provider' => 'ecpay', 'payment_method' => 'ys_ec_ecpay_ecpg_credit', 'ecpay_merchant_id' => '3002607', 'ecpay_environment' => 'stage', 'ecpay_ecpg_flow' => $customer_id > 0 ? 'bind' : 'pay', 'ecpay_ecpg_member_id' => $customer_id > 0 ? 'YSC' . $customer_id : '' ];
@@ -445,6 +531,8 @@ namespace {
 			case 'rtn-fail':
 				$data = $success_data( [ 'RtnCode' => 10100252, 'RtnMsg' => '額度不足' ] );
 				unset( $data['BindCardID'] );
+				// B-0050：只有查單確認「交易未成立」（10200095）才標失敗；0 是未付款／處理中，不算失敗。
+				$GLOBALS['ys_query_trade_status'] = '10200095';
 				break;
 			case 'unknown-order':
 				$GLOBALS['wpdb']->row = null;
@@ -457,6 +545,8 @@ namespace {
 				break;
 			case 'already-paid':
 				$order->status = 'completed';
+				// 具名的夾具變更（W6 M05）：同 A9，已入帳的同一筆要訂單記著這一筆的 gateway_trade_no。
+				$order->gateway_trade_no = '2609101200001234';
 				YSPaymentLifecycleService::$paid_result = [ 'success' => false, 'retryable' => false, 'outcome' => 'rejected', 'from' => 'completed', 'to' => 'processing', 'message' => 'not allowed', 'receipt_id' => '' ];
 				break;
 			case 'lifecycle-retryable':
@@ -467,6 +557,7 @@ namespace {
 				( new EcpgPaymentController() )->order_result( $request );
 				exit( 97 );
 			case 'result-fail':
+				$GLOBALS['ys_query_trade_status'] = '10200095';
 				$data    = $success_data( [ 'RtnCode' => 10100255, 'RtnMsg' => '報失卡' ] );
 				$request = new WP_REST_Request( [ 'ResultData' => $envelope( $data, $key, $IV ) ] );
 				( new EcpgPaymentController() )->order_result( $request );
@@ -508,7 +599,7 @@ namespace {
 			case 'charge-saved-3d-handoff-lost':
 				$GLOBALS['ys_current_user'] = 70;
 				$GLOBALS['ys_authority']    = [ 'card_id' => 14, 'raw_token' => 'bindcard0123456789abcdef', 'token_hash' => str_repeat( 'ab', 32 ) ];
-				$charge = $success_data( [ 'ThreeDInfo' => [ 'ThreeDURL' => 'https://3d.example/authorize' ] ] );
+				$charge = $success_data( [ 'ThreeDInfo' => [ 'ThreeDURL' => $THREE_D_URL ] ] );
 				unset( $charge['BindCardID'], $charge['MerchantMemberID'], $charge['IsSameCard'] );
 				$GLOBALS['ys_remote_response'] = [ 'code' => 200, 'body' => $envelope( $charge, $KEY, $IV ) ];
 				if ( 'charge-saved-3d-credential-drift' === $scenario ) {
@@ -519,6 +610,130 @@ namespace {
 				}
 				$request = new WP_REST_Request( [ 'order' => 42, 'key' => 'key-42', 'attempt' => $MTN, 'afp' => $AFP, 'card_id' => 14 ] );
 				( new EcpgPaymentController() )->charge_saved( $request );
+				exit( 97 );
+			case 'confirm-3d-official-shape':
+			case 'confirm-3d-bad-amount':
+			case 'charge-saved-3d-official-shape':
+			case 'confirm-3d-rtn0':
+			case 'confirm-3d-rtn10300066':
+			case 'confirm-3d-rtn0-foreign':
+			case 'confirm-3d-url-http':
+			case 'confirm-3d-url-foreign':
+			case 'confirm-3d-url-live-host':
+			case 'confirm-3d-url-subdomain':
+			case 'confirm-3d-url-suffix-lookalike':
+			case 'confirm-3d-url-embedded-suffix':
+			case 'confirm-3d-url-prefix-lookalike':
+			case 'confirm-3d-url-port':
+			case 'confirm-3d-url-userinfo':
+			case 'confirm-3d-url-backslash':
+			case 'confirm-3d-amount-int':
+			case 'confirm-3d-amount-digit-string':
+			case 'confirm-3d-amount-leading-zero':
+			case 'confirm-3d-amount-null':
+			case 'confirm-3d-amount-card-fallback':
+			case 'confirm-3d-amount-decimal-string':
+			case 'confirm-3d-amount-json-decimal':
+			case 'confirm-3d-amount-float':
+			case 'confirm-3d-amount-fraction':
+			case 'confirm-3d-amount-negative':
+			case 'confirm-3d-amount-zero-int':
+			case 'confirm-3d-amount-empty':
+			case 'confirm-3d-amount-non-numeric':
+			case 'confirm-3d-amount-mismatch':
+			case 'confirm-3d-amount-both-fields':
+			case 'confirm-3d-amount-zero-padded':
+			case 'confirm-3d-amount-zero-rtn0':
+			case 'confirm-3d-amount-zero-then-mismatch':
+				// CTRL1015-ECPAY-0514-T1-RCA：綠界 CreatePayment「需 3D 驗證」的官方回應形狀（.claude/skills/ecpay
+				// guides/02-payment-ecpg.md「CreatePayment 成功回應 — 情境 B」）：OrderInfo 只有 MerchantTradeNo，
+				// 沒有 TradeAmt，也沒有 CardInfo。DEV T1（訂單 987654708）走的是 /ecpg/confirm。
+				$three_d = [
+					'RtnCode'    => 1,
+					'RtnMsg'     => 'Success',
+					'PlatformID' => '',
+					'MerchantID' => '3002607',
+					'OrderInfo'  => [ 'MerchantTradeNo' => $MTN ],
+					'ThreeDInfo' => [ 'ThreeDURL' => $THREE_D_URL ],
+				];
+				if ( 'confirm-3d-bad-amount' === $scenario ) {
+					$three_d['OrderInfo']['TradeAmt'] = '0';
+				}
+				// CTRL1015-ECPAY-0514-T1-RCA 續（F2）：ThreeDURL 不是空字串時 RtnCode 可能不是 1（02-payment-ecpg.md:870-871、
+				// 15-troubleshooting.md:455「通常為 0」），仍要走 3D 交付。
+				if ( in_array( $scenario, [ 'confirm-3d-rtn0', 'confirm-3d-rtn0-foreign' ], true ) ) {
+					$three_d['RtnCode'] = 0;
+					$three_d['RtnMsg']  = '請進行 3D 驗證';
+				}
+				if ( 'confirm-3d-rtn10300066' === $scenario ) {
+					$three_d['RtnCode'] = 10300066;
+					$three_d['RtnMsg']  = '交易付款結果待確認中';
+				}
+				$bad_three_d_urls = [
+					'confirm-3d-rtn0-foreign'         => 'https://evil.example/Fixture/ThreeD/Authorize',
+					'confirm-3d-url-http'             => 'http://ecpg-stage.ecpay.com.tw/Fixture/ThreeD/Authorize',
+					'confirm-3d-url-foreign'          => 'https://evil.example/Fixture/ThreeD/Authorize',
+					'confirm-3d-url-suffix-lookalike' => 'https://ecpay.com.tw.evil.example/Fixture/ThreeD/Authorize',
+					// 續三 P3-1：主機「中間」帶 .ecpay.com.tw（有前導點）。結尾判斷被改成「包含」（審者變異 J1）時只有這一格會被放行。
+					'confirm-3d-url-embedded-suffix'  => 'https://ecpg-stage.ecpay.com.tw.evil.example/Fixture/ThreeD/Authorize',
+					'confirm-3d-url-prefix-lookalike' => 'https://xecpay.com.tw/Fixture/ThreeD/Authorize',
+					'confirm-3d-url-port'             => 'https://ecpg-stage.ecpay.com.tw:8443/Fixture/ThreeD/Authorize',
+					'confirm-3d-url-userinfo'         => 'https://evil.example@ecpg-stage.ecpay.com.tw/Fixture/ThreeD/Authorize',
+					'confirm-3d-url-backslash'        => 'https://evil.example\\@ecpg-stage.ecpay.com.tw/Fixture/ThreeD/Authorize',
+				];
+				if ( isset( $bad_three_d_urls[ $scenario ] ) ) {
+					$three_d['ThreeDInfo']['ThreeDURL'] = $bad_three_d_urls[ $scenario ];
+				}
+				if ( isset( $ALLOWED_THREE_D_URLS[ $scenario ] ) ) {
+					$three_d['ThreeDInfo']['ThreeDURL'] = $ALLOWED_THREE_D_URLS[ $scenario ];
+				}
+				if ( isset( $AMOUNT_CELLS[ $scenario ] ) ) {
+					// 續四：記錄金額 90（DEV R2 的訂單金額），回應金額欄位依 $AMOUNT_CELLS。
+					$make_order( 7, 'pending', 90 );
+					$three_d = array_replace_recursive( $three_d, $AMOUNT_CELLS[ $scenario ] );
+				}
+				$GLOBALS['ys_remote_response'] = [ 'code' => 200, 'body' => $envelope( $three_d, $KEY, $IV ) ];
+				if ( 'confirm-3d-amount-json-decimal' === $scenario ) {
+					// 續四：Data 的 JSON 文字裡 TradeAmt 是數字 90.00。照 EcpgAesCodec::encrypt 的步驟
+					// （src/Ecpg/EcpgAesCodec.php:39-49：JSON → urlencode → AES-128-CBC → base64）手動加密。
+					$json_text = str_replace( '"TradeAmt":"__JSON_NUMBER__"', '"TradeAmt":90.00', (string) json_encode( $three_d ) );
+					$cipher    = base64_encode( (string) openssl_encrypt( urlencode( $json_text ), 'AES-128-CBC', $KEY, OPENSSL_RAW_DATA, $IV ) );
+					$GLOBALS['ys_remote_response'] = [ 'code' => 200, 'body' => json_encode( [ 'MerchantID' => '3002607', 'RpHeader' => [ 'Timestamp' => 1234564848 ], 'TransCode' => 1, 'TransMsg' => 'Success', 'Data' => $cipher ] ) ];
+				}
+				if ( 'charge-saved-3d-official-shape' === $scenario ) {
+					$GLOBALS['ys_current_user'] = 70;
+					$GLOBALS['ys_authority']    = [ 'card_id' => 14, 'raw_token' => 'bindcard0123456789abcdef', 'token_hash' => str_repeat( 'ab', 32 ) ];
+					$request = new WP_REST_Request( [ 'order' => 42, 'key' => 'key-42', 'attempt' => $MTN, 'afp' => $AFP, 'card_id' => 14 ] );
+					( new EcpgPaymentController() )->charge_saved( $request );
+					exit( 97 );
+				}
+				$request = new WP_REST_Request( [ 'order' => 42, 'key' => 'key-42', 'attempt' => $MTN, 'afp' => $AFP, 'pay_token' => 'paytoken0123456789' ] );
+				( new EcpgPaymentController() )->confirm( $request );
+				exit( 97 );
+			case 'confirm-fail-no-3d-absent':
+			case 'confirm-fail-no-3d-empty':
+			case 'confirm-fail-no-3d-blank':
+				// CTRL1015-ECPAY-0514-T1-RCA 續（F2）：沒有 ThreeDURL（不存在、空字串、只有空白）且 RtnCode≠1，照舊判失敗。
+				$fail = $success_data( [ 'RtnCode' => 10100252, 'RtnMsg' => '額度不足' ] );
+				unset( $fail['BindCardID'], $fail['MerchantMemberID'], $fail['IsSameCard'] );
+				if ( 'confirm-fail-no-3d-empty' === $scenario ) {
+					$fail['ThreeDInfo'] = [ 'ThreeDURL' => '' ];
+				}
+				if ( 'confirm-fail-no-3d-blank' === $scenario ) {
+					$fail['ThreeDInfo'] = [ 'ThreeDURL' => '   ' ];
+				}
+				$GLOBALS['ys_remote_response'] = [ 'code' => 200, 'body' => $envelope( $fail, $KEY, $IV ) ];
+				$request = new WP_REST_Request( [ 'order' => 42, 'key' => 'key-42', 'attempt' => $MTN, 'afp' => $AFP, 'pay_token' => 'paytoken0123456789' ] );
+				( new EcpgPaymentController() )->confirm( $request );
+				exit( 97 );
+			case 'confirm-no-3d-amount-zero':
+				// 續五：沒有 ThreeDURL 的成功回應帶金額 0，照舊拒絕（走 EcpgSettlement::apply 的金額核對，不交付）。
+				$make_order( 7, 'pending', 90 );
+				$no_three_d = $success_data( [ 'OrderInfo' => [ 'TradeAmt' => 0 ], 'CardInfo' => [ 'Amount' => 0 ] ] );
+				unset( $no_three_d['BindCardID'], $no_three_d['MerchantMemberID'], $no_three_d['IsSameCard'] );
+				$GLOBALS['ys_remote_response'] = [ 'code' => 200, 'body' => $envelope( $no_three_d, $KEY, $IV ) ];
+				$request = new WP_REST_Request( [ 'order' => 42, 'key' => 'key-42', 'attempt' => $MTN, 'afp' => $AFP, 'pay_token' => 'paytoken0123456789' ] );
+				( new EcpgPaymentController() )->confirm( $request );
 				exit( 97 );
 			case 'charge-saved-anon':
 				// 沒有登入身分：能力網址不足以扣一張存好的卡。
@@ -551,10 +766,9 @@ namespace {
 	$run = static function ( string $scenario ): array {
 		$marker = tempnam( sys_get_temp_dir(), 'ys-ecpg-' );
 		file_put_contents( $marker, '' );
-		$command = [ PHP_BINARY ];
+		$command = [ PHP_BINARY, '-n', '-d', 'sys_temp_dir=' . sys_get_temp_dir() ];
 		if ( 'Windows' === PHP_OS_FAMILY && extension_loaded( 'openssl' ) ) {
 			$command = array_merge( $command, [
-				'-n',
 				'-d',
 				'extension_dir="' . (string) ini_get( 'extension_dir' ) . '"',
 				'-d',
@@ -613,6 +827,162 @@ namespace {
 		$GLOBALS['ys_rotate_credentials_after_response'] = false;
 	};
 
+	if ( '--amount-contract' === ( $argv[1] ?? '' ) ) {
+		$client = new \YangSheep\YSCartEcpay\Payment\EcpayPaymentClient();
+		$query = static function ( string $amount ) use ( $client, $MTN ): array {
+			$params = [ 'MerchantID' => '3002607', 'MerchantTradeNo' => $MTN, 'TradeStatus' => '1', 'TradeNo' => 'test-payment-42', 'TradeAmt' => $amount ];
+			$creds  = Settings::payment_credentials();
+			$params['CheckMacValue'] = \YangSheep\YSCartEcpay\Support\CheckMacValue::generate( $params, $creds['hash_key'], $creds['hash_iv'], 'sha256' );
+			$GLOBALS['ys_remote_response'] = [ 'code' => 200, 'body' => http_build_query( $params ) ];
+			return $client->query_trade( $MTN );
+		};
+		$reset();
+		// 整合（27db9384 併入候選線）：候選線的 three_d_response() 先驗 3D 網址主機（只收 .ecpay.com.tw），
+		// 原本的 https://bank.invalid/3d 會在網址關就回 pending，A06～A08 會變成不看金額也過。改用通過網址驗證的
+		// $THREE_D_URL，讓 A05～A08 真的走到金額交付檢查。
+		$threed = static function ( mixed $amount, int $charged ) use ( $reset, $make_order, $success_data, $MTN, $AFP, $THREE_D_URL ): array {
+			$reset();
+			$order = $make_order( 7, 'pending', $charged );
+			$nonce = EcpayPaymentAttempt::claim_browser_authorization( 42, $order->gateway_id, $MTN, $AFP, 'hosted' );
+			EcpayPaymentAttempt::authorize_browser_send( 42, $order->gateway_id, $MTN, $AFP, $nonce );
+			$result = [
+				'outcome' => 'success',
+				'credential_context' => [ 'merchant_id' => '3002607', 'environment' => 'stage' ],
+				'data' => $success_data( [
+					'OrderInfo' => [ 'TradeAmt' => $amount ],
+					'ThreeDInfo' => [ 'ThreeDURL' => $THREE_D_URL ],
+				] ),
+			];
+			$response = new ReflectionMethod( EcpgPaymentController::class, 'authorization_response' );
+			return $response->invoke( new EcpgPaymentController(), $order, $result, 'ecpg_confirm', $MTN, $AFP, $nonce );
+		};
+		$overflow = (string) PHP_INT_MAX . '0';
+		$assert( true === $query( '90' )['success'], 'A01 AIO signed exact integer remains paid evidence' );
+		$signed = $query( '090' );
+		$assert( false === $signed['success'] && true === $signed['mac_verified'], 'A02 AIO signed leading zero is invalid evidence' );
+		$assert( false === $query( $overflow )['success'], 'A03 AIO signed integer overflow is invalid evidence' );
+		$assert( false === $query( '90.50' )['success'], 'A04 AIO signed fractional amount is invalid evidence' );
+		$assert( 'redirect' === $threed( '90', 90 )[0]['status'], 'A05 ECPG canonical 3D handoff stays available' );
+		// 整合：另核唯一一筆 warning 是交付檢查拒絕（不是 3D 網址不合格），證明是金額那一關擋下。
+		$handoff_refused = [ [ 'warning', 'ECPG 3D 回應未通過目前付款嘗試的原子交付檢查' ] ];
+		$assert( 'pending' === $threed( '090', 90 )[0]['status'] && [] === YSPaymentLifecycleService::$calls && $handoff_refused === YSLogger::$entries, 'A06 ECPG 3D leading zero never hands off' );
+		$assert( 'pending' === $threed( $overflow, PHP_INT_MAX )[0]['status'] && [] === YSPaymentLifecycleService::$calls && $handoff_refused === YSLogger::$entries, 'A07 ECPG 3D overflow cannot alias the amount ceiling' );
+		$assert( 'pending' === $threed( 90.0, 90 )[0]['status'] && [] === YSPaymentLifecycleService::$calls && $handoff_refused === YSLogger::$entries, 'A08 ECPG 3D rejects a floating point provider field' );
+		$reset();
+		$order = $make_order( 7, 'pending', 90 );
+		$cancel = $success_data( [ 'RtnCode' => 1001, 'RtnMsg' => 'Fixture issuer verification incomplete' ] );
+		unset( $cancel['OrderInfo']['TradeAmt'], $cancel['CardInfo']['Amount'] );
+		$outcome = EcpgSettlement::apply( $order, $cancel, 'ecpg_result' );
+		$assert( 'rejected' === $outcome['status'] && 'pending' === $order->status && [] === YSPaymentLifecycleService::$calls
+			&& [] === ScalarColumnWriter::$writes && [ [ 'warning', '付款驗證未完成，未標記已付' ] ] === YSLogger::$entries, 'A09 3D browser cancel keeps pending and logs verification incomplete' );
+		$reset();
+		$order = $make_order( 7, 'pending', 90 );
+		$wrong = $success_data( [ 'OrderInfo' => [ 'TradeAmt' => 91 ] ] );
+		$outcome = EcpgSettlement::apply( $order, $wrong, 'ecpg_result' );
+		// 整合（d416b9ca，W6 M05／主控 12-04 裁定）：回報已付款卻綁不上目前付款嘗試時，K01 線改回可重送的 unapplied
+		// （ReturnURL 不 ACK）並另記 CRITICAL；解析線的金額不符診斷照樣先記。A10、A22、A36 期望值由 rejected 改為
+		// unapplied＋兩筆 error（第一筆仍是金額不符）。
+		$mismatch_then_unapplied = static function ( array $outcome ): bool {
+			return 'unapplied' === $outcome['status'] && [] === YSPaymentLifecycleService::$calls && 2 === count( YSLogger::$entries )
+				&& [ 'error', 'ECPG 授權金額與建單金額不符，拒絕標記已付' ] === YSLogger::$entries[0]
+				&& 'error' === YSLogger::$entries[1][0] && str_starts_with( YSLogger::$entries[1][1], 'CRITICAL: ECPG 綠界回報已付款，但沒有記到這張訂單' );
+		};
+		$assert( $mismatch_then_unapplied( $outcome ), 'A10 a reported authorization mismatch keeps its mismatch diagnosis' );
+		$reset();
+		$order = $make_order( 7, 'pending', 90 );
+		$legitimate = $success_data( [ 'OrderInfo' => [ 'TradeAmt' => '90' ] ] );
+		// 整合：候選線的 ReturnURL 成功回呼先查單（v0.5.14 H-4），查單金額要與這張 90 元訂單相符。
+		$GLOBALS['ys_query_trade_amount'] = 90;
+		$outcome = EcpgSettlement::apply( $order, $legitimate, 'ecpg_return' );
+		unset( $GLOBALS['ys_query_trade_amount'] );
+		$assert( 'paid' === $outcome['status'] && 90.0 === ( YSPaymentLifecycleService::$calls[0][2]['paid_amount'] ?? null ), 'A11 ECPG canonical signed string settles with the original amount' );
+		$assert( 90 === \YangSheep\YSCartEcpay\Ecpg\EcpgOrderContext::canonical_amount( '90.00' ), 'A12 exact order DB decimal text stays valid' );
+		$assert( ! $client::is_canonical_twd( 90.0000000001 ), 'A13 outbound float cannot silently drop a small fraction' );
+		$assert( ! $client::is_canonical_twd( (float) PHP_INT_MAX ), 'A14 float at the rounded integer ceiling cannot wrap' );
+		if ( PHP_INT_SIZE >= 8 ) {
+			$assert( 9007199254740993 === \YangSheep\YSCartEcpay\Ecpg\EcpgOrderContext::canonical_amount( '9007199254740993.00' ), 'A15 DB integer text never rounds through float' );
+		}
+		$close_status = static function ( array $rows ) use ( $client ): array {
+			Settings::$credentials['credit_check_code'] = 'offline-fixture';
+			$GLOBALS['ys_remote_response'] = [ 'code' => 200, 'body' => json_encode( [
+				'RtnMsg' => '',
+				'RtnValue' => [ 'TradeID' => 4242, 'amount' => 90, 'status' => '已授權', 'close_data' => $rows ],
+			], JSON_PRESERVE_ZERO_FRACTION ) ];
+			return $client->query_credit_close_status( '4242', 90 );
+		};
+		$first_close_row = [ 'status' => '要關帳', 'amount' => '90' ];
+		$close = $close_status( [ $first_close_row, [ 'status' => '已關帳', 'amount' => '0' ] ] );
+		$assert( true === $close['success'] && 'to_close' === $close['state'], 'A16 credit query skips an exact zero placeholder' );
+		$close = $close_status( [ $first_close_row, [ 'status' => '已關帳', 'amount' => '90.50' ] ] );
+		$assert( false === $close['success'] && 'unknown' === $close['state'], 'A17 invalid latest close row cannot silently change the refund plan' );
+		$close = $close_status( [ $first_close_row, [ 'status' => '已關帳', 'amount' => '090' ] ] );
+		$assert( false === $close['success'] && 'unknown' === $close['state'], 'A18 leading zero close row cannot silently change the refund plan' );
+		// 父版規則：0 與負金額紀錄略過，以最後一筆正金額紀錄的狀態為準；只有格式明確的非正整數才略過。
+		$close = $close_status( [ $first_close_row, [ 'status' => '已關帳', 'amount' => 0 ] ] );
+		$assert( true === $close['success'] && 'to_close' === $close['state'], 'A24 credit query skips an integer zero placeholder' );
+		$close = $close_status( [ $first_close_row, [ 'status' => '已關帳', 'amount' => -50 ] ] );
+		$assert( true === $close['success'] && 'to_close' === $close['state'], 'A25 integer negative close row is skipped and the last positive status decides' );
+		$close = $close_status( [ $first_close_row, [ 'status' => '已關帳', 'amount' => '-50' ] ] );
+		$assert( true === $close['success'] && 'to_close' === $close['state'], 'A26 canonical negative text close row is skipped and the last positive status decides' );
+		$close = $close_status( [ [ 'status' => '已關帳', 'amount' => '-50' ], $first_close_row ] );
+		$assert( true === $close['success'] && 'to_close' === $close['state'], 'A27 a negative row before the last positive row does not end the scan' );
+		$close = $close_status( [ [ 'status' => '已關帳', 'amount' => -50 ] ] );
+		$assert( true === $close['success'] && 'authorized' === $close['state'], 'A28 only non-positive rows fall back to the top-level status' );
+		foreach ( [ 'A29' => '-050', 'A30' => '-5.0', 'A31' => '-0', 'A32' => ' -50', 'A33' => "-50\n", 'A34' => -50.0, 'A35' => '+50' ] as $case => $unclear_amount ) {
+			$close = $close_status( [ $first_close_row, [ 'status' => '已關帳', 'amount' => $unclear_amount ] ] );
+			$assert( false === $close['success'] && 'unknown' === $close['state'], $case . ' unclear non-positive close amount stays unknown' );
+		}
+		foreach ( [ 'A19' => 0, 'A20' => '0', 'A21' => '' ] as $case => $unreported_amount ) {
+			$reset();
+			$order = $make_order( 7, 'pending', 90 );
+			$empty_reply = $cancel;
+			$empty_reply['OrderInfo']['TradeAmt'] = $unreported_amount;
+			$outcome = EcpgSettlement::apply( $order, $empty_reply, 'ecpg_result' );
+			$assert( 'rejected' === $outcome['status'] && 'pending' === $order->status && [] === YSPaymentLifecycleService::$calls
+				&& [] === ScalarColumnWriter::$writes && [ [ 'warning', '付款驗證未完成，未標記已付' ] ] === YSLogger::$entries, $case . ' browser cancel with empty amount spelling stays pending' );
+		}
+		$reset();
+		$order = $make_order( 7, 'pending', 90 );
+		$no_amount_success = $cancel;
+		$no_amount_success['RtnCode'] = 1;
+		$outcome = EcpgSettlement::apply( $order, $no_amount_success, 'ecpg_result' );
+		$assert( $mismatch_then_unapplied( $outcome ), 'A22 browser success without amount stays a mismatch' );
+		// 3D 取消時 ReturnURL 與 OrderResultURL 各來一筆；兩筆都沒帶金額，都不是金額不符。
+		$reset();
+		$order = $make_order( 7, 'pending', 90 );
+		$outcome = EcpgSettlement::apply( $order, $cancel, 'ecpg_return' );
+		$assert( 'rejected' === $outcome['status'] && 'pending' === $order->status && [] === YSPaymentLifecycleService::$calls
+			&& [] === ScalarColumnWriter::$writes && [ [ 'warning', '付款驗證未完成，未標記已付' ] ] === YSLogger::$entries, 'A23 3D cancel on the signed ReturnURL keeps pending and logs verification incomplete' );
+		$reset();
+		$order = $make_order( 7, 'pending', 90 );
+		$outcome = EcpgSettlement::apply( $order, $success_data( [ 'OrderInfo' => [ 'TradeAmt' => 91 ], 'CardInfo' => [ 'Amount' => 91 ] ] ), 'ecpg_return' );
+		$assert( $mismatch_then_unapplied( $outcome ), 'A36 ReturnURL reporting a different amount keeps the mismatch diagnosis' );
+		$reset();
+		$order = $make_order( 7, 'pending', 90 );
+		$failed_other_amount = $success_data( [ 'RtnCode' => 1001, 'RtnMsg' => 'Fixture issuer verification incomplete', 'OrderInfo' => [ 'TradeAmt' => 91 ], 'CardInfo' => [ 'Amount' => 91 ] ] );
+		$outcome = EcpgSettlement::apply( $order, $failed_other_amount, 'ecpg_return' );
+		$assert( 'rejected' === $outcome['status'] && [] === YSPaymentLifecycleService::$calls
+			&& [ [ 'error', 'ECPG 授權金額與建單金額不符，拒絕標記已付' ] ] === YSLogger::$entries, 'A37 ReturnURL failure reporting a different amount keeps the mismatch diagnosis' );
+		$reset();
+		$order = $make_order( 7, 'pending', 90 );
+		$zero_return = $cancel;
+		$zero_return['OrderInfo']['TradeAmt'] = '0';
+		$outcome = EcpgSettlement::apply( $order, $zero_return, 'ecpg_return' );
+		$assert( 'rejected' === $outcome['status'] && 'pending' === $order->status && [] === YSPaymentLifecycleService::$calls
+			&& [ [ 'warning', '付款驗證未完成，未標記已付' ] ] === YSLogger::$entries, 'A38 ReturnURL cancel with a zero amount spelling logs verification incomplete' );
+		// 整合（R3 審件觀察 O-1）：「沒帶金額＝驗證未完成」只限瀏覽器 3D 回呼（ReturnURL／OrderResultURL）；
+		// 站內同步授權（ecpg_confirm、ecpg_charge_saved）沒帶金額仍記金額不符。
+		foreach ( [ 'A39' => 'ecpg_confirm', 'A40' => 'ecpg_charge_saved' ] as $case => $sync_source ) {
+			$reset();
+			$order = $make_order( 7, 'pending', 90 );
+			$outcome = EcpgSettlement::apply( $order, $cancel, $sync_source );
+			$assert( 'rejected' === $outcome['status'] && 'pending' === $order->status && [] === YSPaymentLifecycleService::$calls
+				&& [ [ 'error', 'ECPG 授權金額與建單金額不符，拒絕標記已付' ] ] === YSLogger::$entries, $case . ' ' . $sync_source . ' failure without amount keeps the mismatch diagnosis' );
+		}
+		echo "amount-contract pass={$pass} fail={$fail}\n";
+		exit( $fail > 0 ? 1 : 0 );
+	}
+
 	$reset();
 	$order = $make_order();
 	$r     = EcpgSettlement::apply( $order, $success_data(), 'ecpg_return' );
@@ -666,23 +1036,37 @@ namespace {
 
 	$reset();
 	$order = $make_order( 7, 'completed' );
+	// 具名的夾具變更（W6 M05）：「已入帳的同一筆」要訂單真的記著這一筆——原本付款的 CAS 一起寫下的 gateway_trade_no。
+	// 原夾具沒有這個欄位，修正後無法證明是同一筆，會回 unapplied；期望值不變。
+	$order->gateway_trade_no = '2609101200001234';
 	YSPaymentLifecycleService::$paid_result = [ 'success' => false, 'retryable' => false, 'outcome' => 'rejected', 'from' => 'completed', 'to' => 'processing', 'message' => 'not allowed', 'receipt_id' => '' ];
 	$r = EcpgSettlement::apply( $order, $success_data(), 'ecpg_result' );
 	$assert( 'already_paid' === $r['status'] && 'done' === $r['vault'] && [ 42, 'receipt-42', 'ecpg_card_vault' ] === ( YSPaymentEffects::$enrolled[0] ?? [] ), 'A9 fulfilled duplicate resumes the original durable paid receipt when Core rejects processing transition' );
 
 	$reset();
 	$order = $make_order( 7, 'shipping' );
+	$order->gateway_trade_no = '2609101200001234';
 	YSPaymentLifecycleService::$paid_result = [ 'success' => false, 'retryable' => false, 'outcome' => 'rejected', 'from' => 'shipping', 'to' => 'processing', 'message' => 'not allowed', 'receipt_id' => '' ];
 	YSPaymentDetailStore::$detail = [];
 	$r = EcpgSettlement::apply( $order, $success_data(), 'ecpg_return' );
-	$assert( 'already_paid' === $r['status'] && 'failed' === $r['vault'] && [] === YSCreditCard::$created, 'A9a fulfilled replay without its original receipt fails closed and never fabricates a provider effect receipt' );
+	// 具名的期望變更（W6 M05）：原本斷言 already_paid＋vault failed。沒有這次付款嘗試的收據就不能證明同一筆已入帳，
+	// 不得稱 already_paid：改成 unapplied（可重送、不存卡、vault skipped）。夾具同 A9 補上 gateway_trade_no，讓這格只差在收據。
+	// 具名的期望變更（主控 CTRL1015 12-05 裁定 R5-1）：上一行說的 unapplied 改成：訂單列記的就是這一筆、但沒有收據時不准直接當重送，
+	// 先查單；查單核實後在寫入的 CAS 裡做同一筆證明，這份付款明細沒有記交易編號與實付金額，證明不了＝possible_duplicate（付款明細
+	// ecpay_ecpg_late_paid 一筆＋訂單備註），回 recorded（不可重送）。「不得稱 already_paid」「不存卡、不造收據」不變。
+	$late_a9a  = OrderPaymentDetail::$details[42]['ecpay_ecpg_late_paid'] ?? null;
+	$notes_a9a = OrderPaymentDetail::$details[42]['notes'] ?? null;
+	$assert( 'recorded' === $r['status'] && false === $r['retryable'] && 'skipped' === $r['vault'] && [] === YSCreditCard::$created && [] === YSPaymentEffects::$enrolled && is_array( $late_a9a ) && 1 === count( $late_a9a ) && 'possible_duplicate' === ( $late_a9a[0]['kind'] ?? null ) && is_array( $notes_a9a ) && 1 === count( $notes_a9a ), 'A9a fulfilled replay without its original receipt is not a replay: queried, recorded as possible_duplicate with an order note (CTRL1015 12-05 R5-1 named change), never already_paid, never fabricates a provider effect receipt' );
 
 	$reset();
 	$order = $make_order();
 	$order->status = 'cancelled';
 	YSPaymentLifecycleService::$paid_result = [ 'success' => false, 'retryable' => false, 'outcome' => 'rejected', 'from' => 'cancelled', 'to' => 'processing', 'message' => 'not allowed' ];
 	$r = EcpgSettlement::apply( $order, $success_data(), 'ecpg_return' );
-	$assert( 'persist_failed' === $r['status'] && true === $r['retryable'] && 'skipped' === $r['vault'] && [] === YSCreditCard::$created, 'A9b cancelled order plus provider success stays unacknowledged for reconciliation and never creates a card effect' );
+	// 具名的期望變更（D-0821）：原本斷言 persist_failed（retryable，ReturnURL 回 500 不 ACK）。主控裁定已結束、未付款的
+	// 狀態（含 cancelled）比照已失敗：查單證實的付款交核心 mark_paid，核心拒絕後外掛留記號、記 CRITICAL、回
+	// paid_after_close（ReturnURL 回 1|OK），不准用 500 讓綠界一直重送。不存卡、訂單不改狀態這兩點不變。
+	$assert( 'paid_after_close' === $r['status'] && false === $r['retryable'] && 'skipped' === $r['vault'] && [] === YSCreditCard::$created && 'cancelled' === $order->status && is_array( OrderPaymentDetail::$details[42]['ecpay_ecpg_paid_after_close'] ?? null ), 'A9b cancelled order plus provider success → paid_after_close (D-0821 named expectation change: ACKed with a durable marker instead of an endless 500), still no card effect' );
 
 	$reset();
 	$order = $make_order();
@@ -707,12 +1091,15 @@ namespace {
 	$reset();
 	$order = $make_order();
 	$r     = EcpgSettlement::apply( $order, $success_data( [ 'OrderInfo' => [ 'TradeAmt' => 990 ], 'CardInfo' => [ 'Amount' => 990 ] ] ), 'ecpg_return' );
-	$assert( 'rejected' === $r['status'] && [] === YSPaymentLifecycleService::$calls && 1 === count( array_filter( YSLogger::$entries, static fn ( array $e ): bool => 'error' === $e[0] ) ), 'A14 amount ≠ charged amount → rejected with an error log' );
+	// 具名的期望變更（W6 M05）：原本斷言 rejected、1 筆 error log。回報已付款卻綁不上目前付款嘗試，不是業務拒絕：
+	// 改成 unapplied（可重送），error log 是原本那筆金額不符加上一筆 CRITICAL（共 2 筆）。不呼叫生命週期不變。
+	$assert( 'unapplied' === $r['status'] && true === $r['retryable'] && [] === YSPaymentLifecycleService::$calls && 2 === count( array_filter( YSLogger::$entries, static fn ( array $e ): bool => 'error' === $e[0] ) ), 'A14 amount ≠ charged amount → unapplied (W6 M05 named change) with the amount error log and a CRITICAL' );
 
 	$reset();
 	$order = $make_order();
 	$r     = EcpgSettlement::apply( $order, $success_data( [ 'OrderInfo' => [ 'TradeNo' => '' ] ] ), 'ecpg_return' );
-	$assert( 'rejected' === $r['status'] && [] === YSPaymentLifecycleService::$calls, 'A15 empty TradeNo → rejected (an identifier is not optional)' );
+	// 具名的期望變更（W6 M05）：原本斷言 rejected。沒帶 TradeNo 的已付款結果無法記帳，也不是業務拒絕：改成 unapplied（可重送）。
+	$assert( 'unapplied' === $r['status'] && true === $r['retryable'] && [] === YSPaymentLifecycleService::$calls, 'A15 empty TradeNo → unapplied (W6 M05 named change; an identifier is not optional)' );
 
 	$reset();
 	$order = $make_order();
@@ -785,7 +1172,9 @@ namespace {
 	$res = $run( 'bad-key' );
 	$assert( '0|Invalid Payload' === $res['stdout'] && [ '400' ] === $res['status'] && [] === $res['paid'], 'B5 payload encrypted with another key → 400' );
 	$res = $run( 'amount-mismatch' );
-	$assert( '1|OK' === $res['stdout'] && [ '200' ] === $res['status'] && [] === $res['paid'] && [] === $res['vault'] && 1 === count( $res['errors'] ), 'B6 amount mismatch → rejected but ACKed (retry cannot change it), error logged' );
+	// 具名的期望變更（W6 M05）：原本斷言 1|OK（rejected 照樣 ACK）、1 筆 error。綠界回報已付款、卻沒有記到這張訂單，
+	// ACK 之後綠界不再重送，這筆款就沒人知道：改成 500 不 ACK，error 是金額不符加上一筆 CRITICAL（共 2 筆）。
+	$assert( '0|Payment Not Applied' === $res['stdout'] && [ '500' ] === $res['status'] && [] === $res['paid'] && [] === $res['vault'] && 2 === count( $res['errors'] ), 'B6 amount mismatch → not applied, not ACKed (W6 M05 named change: 500 so ECPay resends), error logged' );
 	$res = $run( 'already-paid' );
 	$assert( '1|OK' === $res['stdout'] && [ '200' ] === $res['status'] && 1 === count( $res['vault'] ), 'B7 fulfilled duplicate → recover original receipt, finish vault, ACK' );
 	$res = $run( 'lifecycle-retryable' );
@@ -824,7 +1213,7 @@ namespace {
 		[ '200' ] === $res['status']
 		&& true === ( $json['ok'] ?? false )
 		&& 'redirect' === ( $json['status'] ?? '' )
-		&& 'https://3d.example/authorize' === ( $json['url'] ?? '' )
+		&& $THREE_D_URL === ( $json['url'] ?? '' )
 		&& [ '3002607', 'stage', '3002607', $MTN, 1290 ] === array_slice( $handoff_args, 5, 5 )
 		&& [] === $res['paid'],
 		'B22 3D URL is exposed only after the provider merchant, attempt and amount reach the final handoff CAS'
@@ -851,6 +1240,264 @@ namespace {
 		&& in_array( 'credentials:rotated-after-response', $res['lines'], true )
 		&& in_array( 'owner_identity:{"merchant_id":"3002607","environment":"stage"}', $owner_identities, true ),
 		'B24 post-provider owner check uses the verified response credential snapshot after settings rotate'
+	);
+	// CTRL1015-ECPAY-0514-T1-RCA：官方 3D 回應不帶金額時，控制器以 null 表示「沒回報」交給交付檢查
+	// （由付款嘗試記錄的金額比對），不能壓成 0；有帶但不是正整數的金額照舊拒絕。
+	$handoff_args_of = static function ( array $res ): array {
+		$handoffs = array_values( array_filter( $res['lines'], static fn ( string $l ): bool => str_starts_with( $l, 'handoff:' ) ) );
+		return [] !== $handoffs ? (array) json_decode( substr( $handoffs[0], 8 ), true ) : [];
+	};
+	foreach ( [ 'confirm-3d-official-shape' => 'B25', 'charge-saved-3d-official-shape' => 'B26' ] as $official_scenario => $official_label ) {
+		$res  = $run( $official_scenario );
+		$json = json_decode( $res['stdout'], true );
+		$official_args = $handoff_args_of( $res );
+		$assert(
+			[ '200' ] === $res['status']
+			&& true === ( $json['ok'] ?? false )
+			&& 'redirect' === ( $json['status'] ?? '' )
+			&& $THREE_D_URL === ( $json['url'] ?? '' )
+			&& [ '3002607', 'stage', '3002607', $MTN, null ] === array_slice( $official_args, 5, 5 )
+			&& [] === $res['paid']
+			&& [] === $res['failed'],
+			$official_label . ' official 3D-shape response (no TradeAmt, no CardInfo) via ' . $official_scenario . ' hands the 3D URL to the browser; the absent amount reaches the handoff CAS as null, not 0'
+		);
+	}
+	// 續五（主控裁定，改寫原本 B27 的期待）：要求 3D 的回應尚未授權，金額本來就不是結果；帶通過網址驗證的
+	// ThreeDURL 時 TradeAmt "0" 視同沒回報，交付檢查改用付款嘗試記錄的金額。最後入帳照舊由
+	// ReturnURL／OrderResultURL 查單核金額。原本這格期待 202 pending、交付檢查收到 0。
+	$res  = $run( 'confirm-3d-bad-amount' );
+	$json = json_decode( $res['stdout'], true );
+	$bad_amount_args = $handoff_args_of( $res );
+	$assert(
+		[ '200' ] === $res['status']
+		&& true === ( $json['ok'] ?? false )
+		&& 'redirect' === ( $json['status'] ?? '' )
+		&& $THREE_D_URL === ( $json['url'] ?? '' )
+		&& 10 === count( $bad_amount_args )
+		&& null === $bad_amount_args[9]
+		&& [] === $res['paid']
+		&& [] === $res['failed'],
+		'B27 a 3D response with a validated ThreeDURL and TradeAmt "0" treats the amount as not reported: the handoff CAS gets null (recorded amount) and the 3D URL is handed to the browser, no lifecycle write'
+	);
+
+	// CTRL1015-ECPAY-0514-T1-RCA 續（F2＋網址驗證＋診斷代碼）。
+	$warnings_of = static function ( array $res ): array {
+		$out = [];
+		foreach ( $res['lines'] as $line ) {
+			if ( str_starts_with( $line, 'logctx:warning:' ) ) {
+				$decoded = json_decode( substr( $line, 15 ), true );
+				if ( is_array( $decoded ) ) {
+					$out[] = $decoded;
+				}
+			}
+		}
+		return $out;
+	};
+	foreach ( [ 'confirm-3d-rtn0' => 'RtnCode 0', 'confirm-3d-rtn10300066' => 'RtnCode 10300066' ] as $f2_scenario => $f2_label ) {
+		$res     = $run( $f2_scenario );
+		$json    = json_decode( $res['stdout'], true );
+		$f2_args = $handoff_args_of( $res );
+		$assert(
+			[ '200' ] === $res['status']
+			&& true === ( $json['ok'] ?? false )
+			&& 'redirect' === ( $json['status'] ?? '' )
+			&& $THREE_D_URL === ( $json['url'] ?? '' )
+			&& [ '3002607', 'stage', '3002607', $MTN, null ] === array_slice( $f2_args, 5, 5 )
+			&& [] === $res['paid']
+			&& [] === $res['failed'],
+			'B28 official 3D-shape response with ' . $f2_label . ' and an allowed https ECPay ThreeDURL reaches the same handoff CAS and is handed to the browser, not judged failed or pending first'
+		);
+	}
+	foreach ( [
+		'confirm-3d-rtn0-foreign'         => [ 'three_d_url_host_not_allowed', 'evil.example' ],
+		'confirm-3d-url-foreign'          => [ 'three_d_url_host_not_allowed', 'evil.example' ],
+		'confirm-3d-url-suffix-lookalike' => [ 'three_d_url_host_not_allowed', 'ecpay.com.tw.evil.example' ],
+		'confirm-3d-url-embedded-suffix'  => [ 'three_d_url_host_not_allowed', 'ecpg-stage.ecpay.com.tw.evil.example' ],
+		'confirm-3d-url-prefix-lookalike' => [ 'three_d_url_host_not_allowed', 'xecpay.com.tw' ],
+		'confirm-3d-url-http'             => [ 'three_d_url_not_https', null ],
+		'confirm-3d-url-port'             => [ 'three_d_url_malformed', null ],
+		'confirm-3d-url-userinfo'         => [ 'three_d_url_malformed', null ],
+		'confirm-3d-url-backslash'        => [ 'three_d_url_malformed', null ],
+	] as $url_scenario => [ $url_reason, $url_host ] ) {
+		$res      = $run( $url_scenario );
+		$json     = json_decode( $res['stdout'], true );
+		$url_logs = array_values( array_filter( $warnings_of( $res ), static fn ( array $w ): bool => 'ECPG 3D 驗證網址不合格，未交付' === ( $w[0] ?? '' ) ) );
+		$ctx      = is_array( $url_logs[0][1] ?? null ) ? $url_logs[0][1] : [];
+		$host_reason = 'three_d_url_host_not_allowed' === $url_reason;
+		$assert(
+			[ '202' ] === $res['status']
+			&& 'pending' === ( $json['status'] ?? '' )
+			&& ! array_key_exists( 'url', is_array( $json ) ? $json : [] )
+			&& str_contains( (string) ( $json['redirect'] ?? '' ), '/thankyou/' )
+			&& [] === $handoff_args_of( $res )
+			&& [] === $res['paid']
+			&& [] === $res['failed']
+			&& 1 === count( $url_logs )
+			&& ( $host_reason ? [ 'order_id', 'source', 'reason', 'host' ] : [ 'order_id', 'source', 'reason' ] ) === array_keys( $ctx )
+			&& 42 === ( $ctx['order_id'] ?? null )
+			&& 'ecpg_confirm' === ( $ctx['source'] ?? null )
+			&& $url_reason === ( $ctx['reason'] ?? null )
+			&& ( ! $host_reason || $url_host === ( $ctx['host'] ?? null ) )
+			&& [] === array_filter( $res['lines'], static fn ( string $l ): bool => str_starts_with( $l, 'logctx:' ) && str_contains( $l, 'Fixture/ThreeD' ) ),
+			'B29 ' . $url_scenario . ': ThreeDURL fails the https / .ecpay.com.tw dot-boundary / no-userinfo / port-443 check → no 3D URL, no handoff claim, no lifecycle write; warning carries only order, source, fixed code ' . $url_reason . ( $host_reason ? ' and the bare host' : '' )
+		);
+	}
+	foreach ( $ALLOWED_THREE_D_URLS as $ok_scenario => $ok_url ) {
+		$res  = $run( $ok_scenario );
+		$json = json_decode( $res['stdout'], true );
+		$assert(
+			[ '200' ] === $res['status']
+			&& true === ( $json['ok'] ?? false )
+			&& 'redirect' === ( $json['status'] ?? '' )
+			&& $ok_url === ( $json['url'] ?? '' )
+			&& [ '3002607', 'stage', '3002607', $MTN, null ] === array_slice( $handoff_args_of( $res ), 5, 5 )
+			&& [] === $res['paid']
+			&& [] === $res['failed'],
+			'B32 ' . $ok_scenario . ': an https ThreeDURL on any host under .ecpay.com.tw (dot boundary) is handed to the browser; the environment stays pinned by the merchant/environment handoff check (stage), not by the host name'
+		);
+	}
+	foreach ( [ 'confirm-fail-no-3d-absent', 'confirm-fail-no-3d-empty', 'confirm-fail-no-3d-blank' ] as $fail_scenario ) {
+		$res  = $run( $fail_scenario );
+		$json = json_decode( $res['stdout'], true );
+		$assert(
+			[ '402' ] === $res['status']
+			&& 'failed' === ( $json['status'] ?? '' )
+			&& str_contains( (string) ( $json['repay'] ?? '' ), 'repay_order=42' )
+			&& ! array_key_exists( 'url', is_array( $json ) ? $json : [] )
+			&& [] === $handoff_args_of( $res )
+			&& 1 === count( $res['failed'] )
+			&& [] === $res['paid'],
+			'B30 ' . $fail_scenario . ': RtnCode≠1 without a usable ThreeDURL is still judged failed (one mark_failed, repay offered, no handoff)'
+		);
+	}
+	$res          = $run( 'charge-saved-3d-handoff-lost' );
+	$handoff_logs = array_values( array_filter( $warnings_of( $res ), static fn ( array $w ): bool => 'ECPG 3D 回應未通過目前付款嘗試的原子交付檢查' === ( $w[0] ?? '' ) ) );
+	$assert(
+		1 === count( $handoff_logs )
+		&& [ 'order_id' => 42, 'source' => 'ecpg_charge_saved', 'reason' => 'attempt_mismatch' ] === ( $handoff_logs[0][1] ?? null ),
+		'B31 a refused atomic handoff logs only order_id, source and the fixed reason code reported by the handoff check'
+	);
+	// CTRL1015-ECPAY-0514-T1-RCA 續四：3D 回應的金額形狀（付款嘗試記錄金額 90）。官方型別 Int：int 與
+	// 只含數字的字串（值大於 0）和記錄金額比對後交付；值是 JSON null 與欄位不存在同義（改用記錄金額），
+	// TradeAmt 是 null 時照 TradeAmt → CardInfo.Amount 的順序取 CardInfo.Amount。
+	$handoff_logs_of = static function ( array $res ) use ( $warnings_of ): array {
+		return array_values( array_filter( $warnings_of( $res ), static fn ( array $w ): bool => 'ECPG 3D 回應未通過目前付款嘗試的原子交付檢查' === ( $w[0] ?? '' ) ) );
+	};
+	foreach ( [
+		'confirm-3d-amount-int'           => 90,
+		'confirm-3d-amount-digit-string'  => 90,
+		// 整合（27db9384，R3 裁定）：帶前導 0 的 "090" 改由 EcpayAmount::from_wire() 拒絕，移到 B34（amount_invalid）。
+		'confirm-3d-amount-null'          => null,
+		'confirm-3d-amount-card-fallback' => 90,
+		// 續五（主控裁定）：帶通過網址驗證的 ThreeDURL 時，金額 0 視同沒回報（原本在 B34 期待 amount_invalid）。
+		'confirm-3d-amount-zero-int'      => null,
+		'confirm-3d-amount-zero-padded'   => null,
+		'confirm-3d-amount-zero-rtn0'     => null,
+		// TradeAmt 0 跳過，往下取 CardInfo.Amount 90（原本在 B34：TradeAmt 0 先取、amount_invalid）。
+		'confirm-3d-amount-both-fields'   => 90,
+	] as $amount_scenario => $expected_amount ) {
+		$res  = $run( $amount_scenario );
+		$json = json_decode( $res['stdout'], true );
+		$assert(
+			[ '200' ] === $res['status']
+			&& true === ( $json['ok'] ?? false )
+			&& 'redirect' === ( $json['status'] ?? '' )
+			&& $THREE_D_URL === ( $json['url'] ?? '' )
+			&& [ '3002607', 'stage', '3002607', $MTN, $expected_amount ] === array_slice( $handoff_args_of( $res ), 5, 5 )
+			&& [] === $handoff_logs_of( $res )
+			&& [] === $res['paid']
+			&& [] === $res['failed'],
+			'B33 ' . $amount_scenario . ': amount fields ' . json_encode( $AMOUNT_CELLS[ $amount_scenario ] ) . ' with a recorded 90 reach the handoff CAS as ' . json_encode( $expected_amount ) . ' and the 3D URL is handed to the browser'
+		);
+	}
+	// 不合格的金額照舊拒絕（amount_invalid）；回報金額和記錄金額不同是 amount_mismatch。兩種 warning 都另記
+	// amount_fields：每個存在的金額欄位一筆，鍵名、PHP 型別與值（非數字樣式的字串只記長度）。
+	// 浮點數經 log 夾具的 json_encode 往返後，90.0 會讀回成 90（型別欄仍是 float）。
+	// 鍵名欄叫 field 不叫 key：核心 YSLogger::redact_sensitive_args() 會把鍵名含 key 的字串值遮成
+	// ***REDACTED***（核心 src/Utils/YSLogger.php:213、:223），叫 key 的話 DEV log 看不到是哪個欄位。
+	foreach ( [
+		// 整合（27db9384，R3 裁定）：續四接受的前導 0 寫法 "090" 改判 amount_invalid（from_wire 只收沒有前導 0 的正整數字串）。
+		'confirm-3d-amount-leading-zero'   => [ 'amount_invalid', 0, [ [ 'field' => 'OrderInfo.TradeAmt', 'type' => 'string', 'value' => '090' ] ] ],
+		'confirm-3d-amount-decimal-string' => [ 'amount_invalid', 0, [ [ 'field' => 'OrderInfo.TradeAmt', 'type' => 'string', 'value' => '90.00' ] ] ],
+		'confirm-3d-amount-json-decimal'   => [ 'amount_invalid', 0, [ [ 'field' => 'OrderInfo.TradeAmt', 'type' => 'float', 'value' => 90 ] ] ],
+		'confirm-3d-amount-float'          => [ 'amount_invalid', 0, [ [ 'field' => 'OrderInfo.TradeAmt', 'type' => 'float', 'value' => 90.5 ] ] ],
+		'confirm-3d-amount-fraction'       => [ 'amount_invalid', 0, [ [ 'field' => 'OrderInfo.TradeAmt', 'type' => 'string', 'value' => '90.5' ] ] ],
+		'confirm-3d-amount-negative'       => [ 'amount_invalid', 0, [ [ 'field' => 'OrderInfo.TradeAmt', 'type' => 'int', 'value' => -90 ] ] ],
+		'confirm-3d-amount-empty'          => [ 'amount_invalid', 0, [ [ 'field' => 'OrderInfo.TradeAmt', 'type' => 'string', 'value' => '' ] ] ],
+		'confirm-3d-amount-non-numeric'    => [ 'amount_invalid', 0, [ [ 'field' => 'OrderInfo.TradeAmt', 'type' => 'string', 'length' => 5 ] ] ],
+		'confirm-3d-amount-mismatch'       => [ 'amount_mismatch', 990, [ [ 'field' => 'OrderInfo.TradeAmt', 'type' => 'int', 'value' => 990 ] ] ],
+		// 續五：TradeAmt 0 跳過，往下取到 CardInfo.Amount 80，和記錄金額 90 不同 → amount_mismatch；兩個欄位都列進 amount_fields。
+		'confirm-3d-amount-zero-then-mismatch' => [ 'amount_mismatch', 80, [
+			[ 'field' => 'OrderInfo.TradeAmt', 'type' => 'int', 'value' => 0 ],
+			[ 'field' => 'CardInfo.Amount', 'type' => 'int', 'value' => 80 ],
+		] ],
+	] as $amount_scenario => [ $amount_reason, $passed_amount, $amount_fields ] ) {
+		$res  = $run( $amount_scenario );
+		$json = json_decode( $res['stdout'], true );
+		$args = $handoff_args_of( $res );
+		$logs = $handoff_logs_of( $res );
+		$assert(
+			[ '202' ] === $res['status']
+			&& 'pending' === ( $json['status'] ?? '' )
+			&& ! array_key_exists( 'url', is_array( $json ) ? $json : [] )
+			&& str_contains( (string) ( $json['redirect'] ?? '' ), '/thankyou/' )
+			&& 10 === count( $args )
+			&& $passed_amount === $args[9]
+			&& 1 === count( $logs )
+			&& [ 'order_id' => 42, 'source' => 'ecpg_confirm', 'reason' => $amount_reason, 'amount_fields' => $amount_fields ] === ( $logs[0][1] ?? null )
+			&& [] === $res['paid']
+			&& [] === $res['failed'],
+			'B34 ' . $amount_scenario . ': refused with ' . $amount_reason . ' (handoff got ' . json_encode( $passed_amount ) . '), no 3D URL, no lifecycle write; the warning adds amount_fields ' . json_encode( $amount_fields )
+		);
+	}
+	// 續五：金額 0 只有在 ThreeDURL 非空而且通過網址驗證時才視同沒回報。直接呼叫 private helper：ThreeDURL 是空字串
+	// 或不合格時，0 照舊回 0；交付檢查（EcpayPaymentAttempt::claim_browser_result_handoff，src/Payment/
+	// EcpayPaymentAttempt.php:1331-1332）把 0 判成 amount_invalid，正式類別的這一條由 v063 的 amount_invalid 格涵蓋。
+	// 浮點 0.0、"0.00" 這類非官方形狀不算 0，照舊回 0（拒絕）；大於 0 的金額不受 ThreeDURL 影響。
+	$reported_amount_of = static function ( array $order_info, array $card_info, string $three_d_url ): mixed {
+		return ( new ReflectionMethod( EcpgPaymentController::class, 'three_d_reported_amount' ) )->invoke( null, $order_info, $card_info, $three_d_url );
+	};
+	foreach ( [
+		'zero int, no ThreeDURL'                  => [ [ 'TradeAmt' => 0 ], [], '', 0 ],
+		'zero string, no ThreeDURL'               => [ [ 'TradeAmt' => '0' ], [], '', 0 ],
+		'zero int, foreign-host ThreeDURL'        => [ [ 'TradeAmt' => 0 ], [], 'https://evil.example/Fixture/ThreeD/Authorize', 0 ],
+		'zero int, http ThreeDURL'                => [ [ 'TradeAmt' => 0 ], [], 'http://ecpg-stage.ecpay.com.tw/Fixture/ThreeD/Authorize', 0 ],
+		'zero then card 90, no ThreeDURL'         => [ [ 'TradeAmt' => 0 ], [ 'Amount' => 90 ], '', 0 ],
+		'zero int, validated ThreeDURL'           => [ [ 'TradeAmt' => 0 ], [], $THREE_D_URL, null ],
+		'zero padded string, validated ThreeDURL' => [ [ 'TradeAmt' => '000' ], [], $THREE_D_URL, null ],
+		'card zero only, validated ThreeDURL'     => [ [], [ 'Amount' => 0 ], $THREE_D_URL, null ],
+		'zero then card 90, validated ThreeDURL'  => [ [ 'TradeAmt' => 0 ], [ 'Amount' => 90 ], $THREE_D_URL, 90 ],
+		'float zero, validated ThreeDURL'         => [ [ 'TradeAmt' => 0.0 ], [], $THREE_D_URL, 0 ],
+		'decimal zero string, validated ThreeDURL' => [ [ 'TradeAmt' => '0.00' ], [], $THREE_D_URL, 0 ],
+		'negative, validated ThreeDURL'           => [ [ 'TradeAmt' => -90 ], [], $THREE_D_URL, 0 ],
+		// 整合（27db9384，R3 裁定）：前導 0 的正整數字串不再接受（續四原本回 90／100），回 0 → amount_invalid；
+		// 只含 0 的字串仍視同沒回報（上面 '000' 那格）。
+		'leading zero string, validated ThreeDURL' => [ [ 'TradeAmt' => '090' ], [], $THREE_D_URL, 0 ],
+		'leading zero 0100, validated ThreeDURL'  => [ [ 'TradeAmt' => '0100' ], [], $THREE_D_URL, 0 ],
+		'card leading zero, validated ThreeDURL'  => [ [], [ 'Amount' => '090' ], $THREE_D_URL, 0 ],
+		'leading zero string, no ThreeDURL'       => [ [ 'TradeAmt' => '090' ], [], '', 0 ],
+		'positive int, no ThreeDURL'              => [ [ 'TradeAmt' => 90 ], [], '', 90 ],
+	] as $helper_label => [ $helper_order_info, $helper_card_info, $helper_url, $helper_expected ] ) {
+		$helper_got = $reported_amount_of( $helper_order_info, $helper_card_info, $helper_url );
+		$assert(
+			$helper_expected === $helper_got,
+			'B35 three_d_reported_amount ' . $helper_label . ' → ' . json_encode( $helper_expected ) . ' (got ' . json_encode( $helper_got ) . ')'
+		);
+	}
+	// 續五：沒有 ThreeDURL 的成功回應帶金額 0（記錄金額 90），不走 3D 交付；EcpgSettlement::apply 的金額核對
+	// 拒絕標記已付（src/Ecpg/EcpgSettlement.php:210-213、:265-271），回 pending，不寫生命週期。
+	$res  = $run( 'confirm-no-3d-amount-zero' );
+	$json = json_decode( $res['stdout'], true );
+	$assert(
+		[ '202' ] === $res['status']
+		&& 'pending' === ( $json['status'] ?? '' )
+		&& ! array_key_exists( 'url', is_array( $json ) ? $json : [] )
+		&& str_contains( (string) ( $json['redirect'] ?? '' ), '/thankyou/' )
+		&& [] === $handoff_args_of( $res )
+		&& in_array( 'ECPG 授權金額與建單金額不符，拒絕標記已付', $res['errors'], true )
+		&& [] === $res['paid']
+		&& [] === $res['failed'],
+		'B36 a success response without ThreeDURL and amount 0 is still refused by the settlement amount check (no handoff, no paid, no failed; pending)'
 	);
 	$res = $run( 'pay-page-paid' );
 	$assert( [ 'https://shop.invalid/thankyou/?order=42&key=key-42' ] === $res['redirect'], 'B14 already-paid order → straight to the thank-you page' );

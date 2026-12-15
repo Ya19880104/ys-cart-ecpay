@@ -4,6 +4,8 @@
  *
  * All provider I/O is absent. The fixture exercises the exact JSON/scalar CAS
  * boundary used by AIO and ECPG callbacks.
+ * Run bank-ID coverage with --bankid-core=new on Core B2a-3, or with
+ * --bankid-core=legacy / --bankid-core=partial on Core v3.0.1.
  */
 declare(strict_types=1);
 
@@ -112,10 +114,57 @@ namespace YangSheep\YSCartEcpay\Support {
 }
 
 namespace {
+	use YangSheep\Ecommerce\Services\Payment\YSBankTransferMethodId as BankMethodId;
+	use YangSheep\Ecommerce\Services\Payment\YSPaymentAttempt as Attempt;
+	use YangSheep\Ecommerce\Services\Payment\YSPaymentDetailResult as Result;
+	use YangSheep\Ecommerce\Services\Payment\YSPaymentDetailStore as Store;
+	use YangSheep\Ecommerce\Services\Payment\YSPaymentDispatch as Dispatch;
+	use YangSheep\YSCartEcpay\Payment\EcpayPaymentAttempt as EcpayAttempt;
+	use YangSheep\YSCartEcpay\Support\Settings;
+
 	$core = (string) getenv( 'YS_CORE_ROOT' );
 	if ( '' === $core || ! is_file( $core . '/src/Services/Payment/YSPaymentAttempt.php' ) ) {
 		fwrite( STDERR, "YS_CORE_ROOT must name the paired Core candidate.\n" );
 		exit( 2 );
+	}
+	$bankid_arg = $argv[1] ?? '';
+	$bankid_core = match ( $bankid_arg ) {
+		'--bankid-core=new'     => 'new',
+		'--bankid-core=legacy'  => 'legacy',
+		'--bankid-core=partial' => 'partial',
+		default                => null,
+	};
+	if ( null === $bankid_core && str_starts_with( $bankid_arg, '--bankid-core=' ) ) {
+		fwrite( STDERR, "CERR unrecognized --bankid-core mode.\n" );
+		exit( 2 );
+	}
+	if ( null !== $bankid_core ) {
+		$helper = $core . '/src/Services/Payment/YSBankTransferMethodId.php';
+		$expects_helper = 'new' === $bankid_core;
+		if ( $expects_helper !== is_file( $helper ) ) {
+			fwrite( STDERR, "CERR bank-ID Core pairing has the wrong helper source for {$bankid_core}.\n" );
+			exit( 2 );
+		}
+		if ( $expects_helper ) {
+			require_once $helper;
+			if ( ! class_exists( BankMethodId::class, false ) || ! method_exists( BankMethodId::class, 'is_bank_transfer_id' ) ) {
+				fwrite( STDERR, "CERR new Core bank-ID helper must be loaded before testing.\n" );
+				exit( 2 );
+			}
+		} elseif ( class_exists( BankMethodId::class, false ) ) {
+			fwrite( STDERR, "CERR legacy Core bank-ID helper must be absent before testing.\n" );
+			exit( 2 );
+		}
+		if ( 'partial' === $bankid_core ) {
+			// Simulate a Core class present without the optional predicate.
+			final class AttemptSeamBankMethodIdWithoutPredicate {}
+			class_alias( AttemptSeamBankMethodIdWithoutPredicate::class, BankMethodId::class );
+			if ( ! class_exists( BankMethodId::class, false ) || method_exists( BankMethodId::class, 'is_bank_transfer_id' ) ) {
+				fwrite( STDERR, "CERR partial Core fixture must have the class but no predicate.\n" );
+				exit( 2 );
+			}
+		}
+		echo "CORE bank-ID pairing: {$bankid_core}\n";
 	}
 	$provider = dirname( __DIR__, 2 );
 	require_once $core . '/src/Services/Payment/YSPaymentDetailResult.php';
@@ -125,14 +174,8 @@ namespace {
 	require_once $provider . '/src/Support/DetailWriteOutcome.php';
 	require_once $provider . '/src/Support/OrderPaymentDetail.php';
 	require_once $provider . '/src/Payment/EcpayPaymentCatalog.php';
+	require_once $provider . '/src/Support/EcpayAmount.php';
 	require_once $provider . '/src/Payment/EcpayPaymentAttempt.php';
-
-	use YangSheep\Ecommerce\Services\Payment\YSPaymentAttempt as Attempt;
-	use YangSheep\Ecommerce\Services\Payment\YSPaymentDetailResult as Result;
-	use YangSheep\Ecommerce\Services\Payment\YSPaymentDetailStore as Store;
-	use YangSheep\Ecommerce\Services\Payment\YSPaymentDispatch as Dispatch;
-	use YangSheep\YSCartEcpay\Payment\EcpayPaymentAttempt as EcpayAttempt;
-	use YangSheep\YSCartEcpay\Support\Settings;
 
 	$gateway = 'ys_ec_ecpay_credit';
 	$mtn1    = 'YS7TATTEMPTONE';
@@ -511,6 +554,44 @@ namespace {
 		);
 	}
 
+	// D-0822（F-B，裁定 6.2 的 B4）：核心續約扣款被綠界明確拒絕時的形狀。核心 YSSubscriptionRenewalPaymentCoordinator
+	// （v3.0.1 與 ac408f4b 的 :432、:437）在同一個 CAS 用 mark_failed 把訂單標成 failed、columns 寫 gateway_trade_no，
+	// 並以 with_confirmed_provider_decline_in_detail() 把派送收尾成終局 failed、標 failure_provenance。站內付續扣
+	// （process_token_charge）的 payment_detail 用同一個 persist_payment_identity() 寫、流程是 token_charge。這個形狀下
+	// 同一筆交易的成功回呼綁不上成功方向的 claim，只綁得上失敗方向；EcpgSettlement 據此不把「已存 TradeNo 相同」當重送。
+	$renewal        = Attempt::begin( [], 'ecpay', $hosted_gateway, [], $mtn2 );
+	$renewal_made   = Dispatch::make( 7, Attempt::current( $renewal ), $hosted_gateway );
+	$renewal_record = $renewal_made['record'];
+	$renewal_record['state']        = Dispatch::STATE_SUBMITTED;
+	$renewal_record['submitted_at'] = (int) $renewal_record['started_at'];
+	$renewal[ Dispatch::KEY ]       = $renewal_record;
+	$renewal += [
+		'mer_trade_no'            => $mtn2,
+		'ecpay_merchant_trade_no' => $mtn2,
+		'ecpay_operation_key'     => $renewal_made['operation_key'],
+		'ecpay_charged_amount'    => 100,
+		'ecpay_environment'       => 'stage',
+		'ecpay_merchant_id'       => $merchant,
+		'payment_provider'        => 'ecpay',
+		'payment_method'          => $hosted_gateway,
+		'ecpay_ecpg_flow'         => 'token_charge',
+	];
+	$declined = Dispatch::with_confirmed_provider_decline_in_detail( $renewal, 7 );
+	$declined[ Dispatch::KEY ]['state']    = Dispatch::STATE_TERMINAL;
+	$declined[ Dispatch::KEY ]['result']   = 'failed';
+	$declined[ Dispatch::KEY ]['ended_at'] = (int) $renewal_record['started_at'] + 10;
+	$declined_order = (object) [
+		'id' => 7, 'status' => 'failed', 'gateway_id' => $hosted_gateway, 'payment_method' => $hosted_gateway,
+		'gateway_trade_no' => '2609101200001234', 'total' => '100', 'currency' => 'TWD',
+	];
+	$check(
+		'provider_submitted_terminal_failed' === ( $declined[ Dispatch::KEY ]['failure_provenance'] ?? null )
+			&& Dispatch::has_confirmed_provider_decline( $declined, 7 )
+			&& null === EcpayAttempt::callback_claim( $declined_order, $declined, $mtn2, 100, $merchant, 'stage', EcpayAttempt::ACTION_SUCCESS )
+			&& is_array( EcpayAttempt::callback_claim( $declined_order, $declined, $mtn2, 100, $merchant, 'stage', EcpayAttempt::ACTION_FAILURE ) ),
+		'B4 ECPG renewal declined by ECPay (failed order with stored gateway_trade_no, dispatch terminal failed with confirmed provider provenance) binds no success claim, only the failure claim'
+	);
+
 	$legacy_detail = [ 'mer_trade_no' => 'YS7TLEGACY', 'payment_provider' => 'ecpay', 'payment_method' => $gateway ];
 	$legacy_order = (object) [ 'id' => 7, 'status' => 'pending', 'gateway_id' => null, 'payment_method' => $gateway, 'total' => '100' ];
 	$legacy_claim = EcpayAttempt::callback_claim( $legacy_order, $legacy_detail, 'YS7TLEGACY', 100, $merchant, 'stage', EcpayAttempt::ACTION_SUCCESS );
@@ -693,6 +774,98 @@ namespace {
 		'R18 callback terminalization between hosted check and write wins; no stale handoff survives CAS'
 	);
 
+	// CTRL1015-ECPAY-0514-T1-RCA：綠界 CreatePayment「需 3D 驗證」的官方回應（.claude/skills/ecpay
+	// guides/02-payment-ecpg.md「情境 B」）沒有 OrderInfo.TradeAmt 也沒有 CardInfo，控制器以 null 傳入。
+	// 交付檢查此時改用付款嘗試自己記錄的 ecpay_charged_amount；其餘身分、一次性與 CAS 檢查不變。
+	$try_handoff = static function ( string $reported_merchant, string $reported_mtn, ?int $reported_amount ) use ( $gateway, $mtn2, $fingerprint, $claim_nonce, $merchant ): bool {
+		try {
+			return EcpayAttempt::claim_browser_result_handoff(
+				7, $gateway, $mtn2, $fingerprint, $claim_nonce, $merchant, 'stage', $reported_merchant, $reported_mtn, $reported_amount
+			);
+		} catch ( \TypeError $error ) {
+			echo 'NOTE TypeError: ' . $error->getMessage() . "\n";
+			return false;
+		}
+	};
+	$db = $seed( $hosted );
+	$official_handoff = $try_handoff( $merchant, $mtn2, null );
+	$official_detail = json_decode( (string) $db->value, true );
+	$official_authorization = $official_detail[ Dispatch::KEY ]['ecpay_browser_authorization'] ?? [];
+	$check(
+		$official_handoff
+		&& 'handed_off' === ( $official_authorization['state'] ?? null )
+		&& 1 === preg_match( '/^[a-f0-9]{32}$/D', (string) ( $official_authorization['handoff_nonce'] ?? '' ) )
+		&& 1 === $db->updates,
+		'R18a official 3D-shape response with no provider amount claims the one hosted-result handoff against the attempt-recorded amount'
+	);
+	$official_bytes = (string) $db->value;
+	$check(
+		! $try_handoff( $merchant, $mtn2, null ) && 1 === $db->updates && $official_bytes === $db->value,
+		'R18b absent-amount handoff is still one-time; a duplicate delivery writes nothing'
+	);
+
+	$absent_amount_guards_hold = true;
+	foreach ( [
+		[ 'OTHER', $mtn2, null, $hosted ],
+		[ $merchant, 'YS7TWRONGRESULT', null, $hosted ],
+		[ $merchant, $mtn2, 0, $hosted ],
+		[ $merchant, $mtn2, null, array_diff_key( $hosted, [ 'ecpay_charged_amount' => true ] ) ],
+		[ $merchant, $mtn2, null, [ 'ecpay_charged_amount' => '0100' ] + $hosted ],
+	] as [ $reported_merchant, $reported_mtn, $reported_amount, $row ] ) {
+		$db = $seed( $row );
+		$before = (string) $db->value;
+		$absent_amount_guards_hold = $absent_amount_guards_hold
+			&& ! $try_handoff( $reported_merchant, $reported_mtn, $reported_amount )
+			&& 0 === $db->updates
+			&& $before === $db->value;
+	}
+	$check(
+		$absent_amount_guards_hold,
+		'R18c absent provider amount never relaxes merchant or MerchantTradeNo checks; a reported 0 or a missing/non-canonical recorded amount still refuses with no write'
+	);
+
+	// CTRL1015-ECPAY-0514-T1-RCA 續：交付檢查拒絕時，以第 11 個參數（by-ref）回報固定代碼，供 log 只記代碼。
+	$reason_of = static function ( array $row, string $reported_merchant, string $reported_mtn, ?int $reported_amount, ?string $nonce = null ) use ( $seed, $gateway, $mtn2, $fingerprint, $claim_nonce, $merchant ): array {
+		$db = $seed( $row );
+		$reason = null;
+		try {
+			$ok = EcpayAttempt::claim_browser_result_handoff(
+				7, $gateway, $mtn2, $fingerprint, $nonce ?? $claim_nonce, $merchant, 'stage', $reported_merchant, $reported_mtn, $reported_amount, $reason
+			);
+		} catch ( \TypeError $error ) {
+			echo 'NOTE TypeError: ' . $error->getMessage() . "\n";
+			$ok = false;
+		}
+		return [ $ok, $reason, $db ];
+	};
+	$handed_row = json_decode( $official_bytes, true );
+	$reason_cases = [
+		'ok'                               => [ $hosted, $merchant, $mtn2, null, null, true, '' ],
+		'authorization_already_handed_off' => [ $handed_row, $merchant, $mtn2, null, null, false, 'authorization_already_handed_off' ],
+		'merchant_mismatch'                => [ $hosted, 'OTHER', $mtn2, null, null, false, 'merchant_mismatch' ],
+		'trade_no_mismatch'                => [ $hosted, $merchant, 'YS7TWRONGRESULT', null, null, false, 'trade_no_mismatch' ],
+		'amount_mismatch'                  => [ $hosted, $merchant, $mtn2, 101, null, false, 'amount_mismatch' ],
+		'amount_invalid'                   => [ $hosted, $merchant, $mtn2, 0, null, false, 'amount_invalid' ],
+		// 記錄金額不正規時，CAS 內先擋下的是 browser_owner_matches_identity()（它本身就要求正規正整數），
+		// 所以代碼是 owner_mismatch；recorded_amount_invalid 是其後的雙重保險。
+		'recorded_amount_noncanonical'     => [ [ 'ecpay_charged_amount' => '0100' ] + $hosted, $merchant, $mtn2, null, null, false, 'owner_mismatch' ],
+		'nonce_mismatch'                   => [ $hosted, $merchant, $mtn2, null, str_repeat( 'f', 32 ), false, 'nonce_mismatch' ],
+	];
+	$reason_mismatches = [];
+	foreach ( $reason_cases as $case => [ $row, $reported_merchant, $reported_mtn, $reported_amount, $nonce, $expect_ok, $expect_reason ] ) {
+		[ $ok, $reason, $case_db ] = $reason_of( $row, $reported_merchant, $reported_mtn, $reported_amount, $nonce );
+		if ( $expect_ok !== $ok || $expect_reason !== $reason || ( ! $expect_ok && 0 !== $case_db->updates ) ) {
+			$reason_mismatches[] = $case . '=' . var_export( $reason, true );
+		}
+	}
+	if ( [] !== $reason_mismatches ) {
+		echo 'NOTE reason mismatches: ' . implode( ', ', $reason_mismatches ) . "\n";
+	}
+	$check(
+		[] === $reason_mismatches,
+		'R18d every refused hosted-result handoff reports one fixed reason code (handed-off duplicate, merchant, MerchantTradeNo, amount mismatch/invalid, owner identity, nonce) and success clears it'
+	);
+
 	// A current, already-issued ECPay ATM/CVS instruction is the only submitted
 	// attempt that may rotate. The provider receipt and successor are committed
 	// together; callbacks can then update only the bounded predecessor ledger.
@@ -789,6 +962,62 @@ namespace {
 			&& str_contains( (string) ( $blocked_by_open['warning'] ?? '' ), '避免重複繳款' ),
 		'R20 a non-ECPay successor remains under Core dispatch policy and is not permanently refused by one open receipt'
 	);
+	if ( null !== $bankid_core ) {
+		$bank_successor_order = (object) [
+			'id' => 7, 'status' => 'pending', 'gateway_id' => 'ys_ec_payuni_credit',
+			'payment_method' => 'ys_ec_payuni_credit', 'total' => '100', 'currency' => 'TWD',
+		];
+		$bank_gate = static function ( string $target ) use ( $bank_successor_order, $atm_rotated ): array {
+			try {
+				return EcpayAttempt::repay_gate( $bank_successor_order, $atm_rotated, $target );
+			} catch ( \Error $error ) {
+				// A missing optional method must not escape into Core's unreadable-seam fallback.
+				if ( ! str_contains( $error->getMessage(), '::is_bank_transfer_id()' ) ) {
+					throw $error;
+				}
+				return [ 'optional_predicate_error' => $error->getMessage() ];
+			}
+		};
+		$primary_bank_id = 'ys_ec_bank_transfer';
+		$extra_bank_id = 'ys_ec_bank_transfer_3f9a01c2';
+		$primary_gate = $bank_gate( $primary_bank_id );
+		$extra_gate = $bank_gate( $extra_bank_id );
+		$check(
+			$blocked_by_open === $primary_gate,
+			"B3 {$bankid_core}: primary bank keeps the OPEN warning and defers to Core"
+		);
+		if ( 'new' === $bankid_core ) {
+			$check(
+				$blocked_by_open === $extra_gate,
+				'B1/B2 classifier: added bank ID keeps the OPEN warning and defers to Core'
+			);
+			$bank_unknown_cases = [
+				'non-hex suffix' => 'ys_ec_bank_transfer_xyz12345',
+				'7 hex digits'   => 'ys_ec_bank_transfer_3f9a01c',
+				'9 hex digits'   => 'ys_ec_bank_transfer_3f9a01c22',
+				'uppercase'      => 'ys_ec_bank_transfer_3F9A01C2',
+				'empty suffix'   => 'ys_ec_bank_transfer_',
+				'final newline'  => $extra_bank_id . "\n",
+				'final space'    => $extra_bank_id . ' ',
+			];
+			foreach ( $bank_unknown_cases as $label => $target_gateway ) {
+				$gate = $bank_gate( $target_gateway );
+				$check(
+					true === ( $gate['recognized'] ?? null )
+						&& false === ( $gate['actionable'] ?? null )
+						&& 'ecpay_predecessor_unresolved' === ( $gate['reason'] ?? null ),
+					'B4 malformed bank ID remains unknown: ' . $label
+				);
+			}
+		} else {
+			$check(
+				true === ( $extra_gate['recognized'] ?? null )
+					&& false === ( $extra_gate['actionable'] ?? null )
+					&& 'ecpay_predecessor_unresolved' === ( $extra_gate['reason'] ?? null ),
+				"B3 {$bankid_core}: a suffixed ID stays unknown without the Core predicate"
+			);
+		}
+	}
 	foreach ( [
 		'ECPay CVS'       => 'ys_ec_ecpay_cvs',
 		'ECPay barcode'   => 'ys_ec_ecpay_barcode',
@@ -1033,6 +1262,22 @@ namespace {
 			&& ! EcpayAttempt::successor_dispatch_allows( $malformed_ledger, 7 ),
 		'R27 malformed durable ledger is retryable for callbacks and fail-closed for every new repay'
 	);
+	if ( 'new' === $bankid_core ) {
+		foreach ( [
+			'current ECPay offline code' => [ $second_offline, $atm_rotated, 'ecpay_predecessor_unresolved' ],
+			'paid manual'                => [ $bank_successor_order, $after_paid, 'ecpay_predecessor_unresolved' ],
+			'late success anomaly'       => [ $bank_successor_order, $after_missing_trade, 'ecpay_predecessor_unresolved' ],
+			'malformed ledger'           => [ $bank_successor_order, $malformed_ledger, 'ecpay_predecessor_unreadable' ],
+		] as $label => [ $order, $payment_detail, $reason ] ) {
+			$gate = EcpayAttempt::repay_gate( $order, $payment_detail, $extra_bank_id );
+			$check(
+				true === ( $gate['recognized'] ?? null )
+					&& false === ( $gate['actionable'] ?? null )
+					&& $reason === ( $gate['reason'] ?? null ),
+				'B5 added bank ID still blocked: ' . $label
+			);
+		}
+	}
 
 	$db = $seed( $next );
 	$check(

@@ -201,6 +201,8 @@ namespace {
 	use YangSheep\YSCartEcpay\Support\Settings;
 
 	$root = dirname( __DIR__, 2 );
+	require_once $root . '/tests/fixtures/core_shipping_real_pair.php';
+	ys_ecpay_fixture_require_real_shipping_pair( $root );
 	require_once $root . '/src/Support/CheckMacValue.php';
 	require_once $root . '/src/Support/HttpFormClient.php';
 	require_once $root . '/src/Support/Utf8Text.php';

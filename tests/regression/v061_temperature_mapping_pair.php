@@ -83,6 +83,8 @@ namespace {
 	}
 
 	$root = dirname( __DIR__, 2 );
+	require_once $root . '/tests/fixtures/core_shipping_real_pair.php';
+	ys_ecpay_fixture_require_real_shipping_pair( $root );
 	defined( 'YS_CART_ECPAY_DIR' ) || define( 'YS_CART_ECPAY_DIR', $root . '/' );
 	defined( 'YS_CART_ECPAY_VERSION' ) || define( 'YS_CART_ECPAY_VERSION', '0.5.4-test' );
 	defined( 'YS_CART_ECPAY_BASENAME' ) || define( 'YS_CART_ECPAY_BASENAME', 'ys-cart-ecpay/ys-cart-ecpay.php' );

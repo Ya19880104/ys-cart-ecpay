@@ -70,6 +70,28 @@ namespace {
 	function current_time( string $format ): string { unset( $format ); return '2026/09/23 12:00:00'; }
 	function sanitize_text_field( $value ): string { return trim( strip_tags( (string) $value ) ); }
 	function wp_json_encode( $data ) { return json_encode( $data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES ); }
+
+	// v0.5.14（H-4）：ReturnURL／OrderResultURL 改狀態前會向綠界 QueryTrade。本檔驗綁卡三態，
+	// 查單一律回「已付款且與夾具相符」；查單的不符與不明由 v071 驗。
+	define( 'V065_KEY', 'pwFHCqoQZGmho4w6' );
+	define( 'V065_IV', 'EkRm7iFT261dpevs' );
+	function is_wp_error( $thing ): bool { unset( $thing ); return false; }
+	function wp_remote_retrieve_response_code( $response ): int { return (int) ( $response['code'] ?? 0 ); }
+	function wp_remote_retrieve_body( $response ): string { return (string) ( $response['body'] ?? '' ); }
+	function wp_remote_post( string $url, array $args ) {
+		if ( ! str_ends_with( $url, '/1.0.0/Cashier/QueryTrade' ) ) {
+			return [ 'code' => 599, 'body' => '' ];
+		}
+		$sent  = json_decode( (string) ( $args['body'] ?? '' ), true );
+		$asked = is_array( $sent ) ? \YangSheep\YSCartEcpay\Ecpg\EcpgAesCodec::decrypt( (string) ( $sent['Data'] ?? '' ), V065_KEY, V065_IV ) : null;
+		$query = [
+			'RtnCode'    => 1,
+			'RtnMsg'     => 'Success',
+			'MerchantID' => '3002607',
+			'OrderInfo'  => [ 'MerchantTradeNo' => (string) ( $asked['MerchantTradeNo'] ?? '' ), 'TradeNo' => '2609231200001234', 'TradeAmt' => 1290, 'PaymentType' => 'Credit', 'TradeStatus' => '1' ],
+		];
+		return [ 'code' => 200, 'body' => json_encode( [ 'MerchantID' => '3002607', 'TransCode' => 1, 'TransMsg' => 'Success', 'Data' => \YangSheep\YSCartEcpay\Ecpg\EcpgAesCodec::encrypt( $query, V065_KEY, V065_IV ) ] ) ];
+	}
 }
 
 namespace YangSheep\Ecommerce\Models {
@@ -191,7 +213,11 @@ namespace YangSheep\Ecommerce\Utils {
 
 namespace YangSheep\YSCartEcpay\Support {
 	final class Settings {
-		public static function payment_credentials(): array { return [ 'test_mode' => true, 'merchant_id' => '3002607', 'hash_key' => 'k', 'hash_iv' => 'i' ]; }
+		public static function payment_credentials(): array { return [ 'test_mode' => true, 'merchant_id' => '3002607', 'hash_key' => \V065_KEY, 'hash_iv' => \V065_IV ]; }
+	}
+	final class ProviderMaintenanceLock {
+		public static function reader_lease(): ?object { return (object) [ 'token' => 'fixture-lease' ]; }
+		public static function reader_fence( string $token ): bool { unset( $token ); return true; }
 	}
 	final class OrderPaymentDetail {
 		public static array $details = [];
@@ -222,6 +248,7 @@ namespace YangSheep\YSCartEcpay\Payment {
 
 namespace {
 	$root = str_replace( '\\', '/', dirname( __DIR__, 2 ) );
+	require_once $root . '/src/Support/EcpayAmount.php';
 	require_once $root . '/src/Support/Utf8Text.php';
 	require_once $root . '/src/Support/CheckMacValue.php';
 	require_once $root . '/src/Payment/EcpayPaymentClient.php';

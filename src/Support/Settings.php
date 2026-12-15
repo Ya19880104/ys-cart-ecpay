@@ -102,7 +102,7 @@ final class Settings {
 	/**
 	 * 信用卡分期要開放的期數（逗號分隔，送進綠界 `CreditInstallment`）。
 	 *
-	 * 官方載明的期數（skill V3.4 guides/01 §分期）：
+	 * 官方載明的期數（綠界官方 ECPay-API-Skill V3.4 文件 guides/01 的分期一節）：
 	 *   一般 3 / 6 / 12 / 18 / 24；永豐 30 期為 `30N`；閘道商另支援 5 / 8 / 9 / 10。
 	 *
 	 * 🔴 只收上述值。允許任意字串的後果不是「多一個期數」，而是整張表單被綠界
@@ -192,7 +192,7 @@ final class Settings {
 	}
 
 	/**
-	 * 直讀 settings 表一列（🔴 v0.2.16 R13：commit/rollback 驗證專用）。
+	 * 直讀 settings 表一列（v0.2.16：commit/rollback 驗證與後台讀回）。
 	 *
 	 * 為什麼不走 get()：core 的 get_setting 有 per-request cache，且把
 	 * 「row 不存在」與 default 壓成同一個值——對「寫入是否真的落盤」與
@@ -240,7 +240,7 @@ final class Settings {
 	}
 
 	/**
-	 * 刪除 settings 表一列（🔴 v0.2.16 R13：rollback 恢復「row 不存在」態專用）。
+	 * 刪除 settings 表一列（🔴 v0.2.16：rollback 恢復「row 不存在」態專用）。
 	 *
 	 * 「row 不存在」是一個**狀態**，不是空值：reader 對 absent 的預設值
 	 * （例如 test_mode 預設 '1'＝test）可能與任何顯式值都不同。rollback 把
@@ -357,7 +357,7 @@ final class Settings {
 	 * must declare the profile instead of the plugin inferring it from sandbox
 	 * account groupings. The default remains B2C/home for backward compatibility.
 	 *
-	 * 🔴 v0.2.16 R13 `$pending` overlay：設定 request 用它在**寫入之前**評估
+	 * 🔴 v0.2.16 `$pending` overlay：設定 request 用它在**寫入之前**評估
 	 * 「commit 後的 effective 簽章」——key 存在於 $pending 即以其值取代 DB 讀
 	 * （值為 null＝視同 row 不存在→退 reader 預設）。null pending＝純 DB 讀，
 	 * runtime 路徑完全不變。secrets 在 overlay 中一律是**儲存格式**（密文）。
@@ -475,7 +475,7 @@ final class Settings {
 		$raw_iv  = self::read_with_pending( $keys['hash_iv'], '', $pending );
 
 		$credentials = [
-			// 🔴 v0.2.16 R13：live **只在顯式 '0'** 時成立——absent／''／其他值一律
+			// 🔴 v0.2.16：live **只在顯式 '0'** 時成立——absent／''／其他值一律
 			// test（fail-safe 朝 stage：環境判定不明時打測試端點會大聲失敗，而不是
 			// 拿不確定的環境打正式機）。沒有任何 writer 會產生「tuple 完整＋test_mode
 			// 空字串」的狀態；此硬化是 rollback 語意的第二道防線。
@@ -603,6 +603,22 @@ final class Settings {
 	public static function has_logistics_credentials(): bool {
 		$c = self::logistics_credentials();
 		return self::credentials_complete( $c );
+	}
+
+	/**
+	 * 任一物流憑證已設：物流通知路由的註冊條件（比照付款通知路由）。
+	 *
+	 * 物流通知以 logistics_credentials_for_method() 驗章，最後都落在 B2C／宅配與 C2C 兩組憑證之一
+	 * （宅配依選擇器落在其中一組），所以只看這兩個 channel 任一解析出完整憑證。兩組都解不出來時，
+	 * 任何物流通知都驗不了章，路由只會回 400，不註冊也不會多丟資料。
+	 */
+	public static function has_any_logistics_credentials(): bool {
+		foreach ( [ EcpayShippingCatalog::CHANNEL_B2C, EcpayShippingCatalog::CHANNEL_C2C ] as $channel ) {
+			if ( self::credentials_complete( self::logistics_credentials_for_channel( $channel ) ) ) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	public static function has_logistics_credentials_for_method( string $method_id ): bool {

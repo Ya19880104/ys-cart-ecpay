@@ -6,7 +6,7 @@ namespace YangSheep\YSCartEcpay\Ecpg;
 defined( 'ABSPATH' ) || exit;
 
 use YangSheep\Ecommerce\Models\YSOrder;
-use YangSheep\YSCartEcpay\Payment\EcpayPaymentClient;
+use YangSheep\YSCartEcpay\Support\EcpayAmount;
 use YangSheep\YSCartEcpay\Support\Utf8Text;
 
 /**
@@ -142,10 +142,7 @@ final class EcpgOrderContext {
 
 	/** 精確的正整數新台幣；非 canonical 一律 null（不四捨五入——那會扣出另一個金額）。 */
 	public static function canonical_amount( mixed $total ): ?int {
-		if ( is_string( $total ) && '' !== $total && is_numeric( $total ) ) {
-			$total = 0.0 + $total;
-		}
-		return EcpayPaymentClient::is_canonical_twd( $total ) ? (int) $total : null;
+		return EcpayAmount::from_core( $total );
 	}
 
 	/** 由卡號前六碼推卡別（只做 BIN 首碼，夠 YS CART 帳戶頁顯示用）。 */

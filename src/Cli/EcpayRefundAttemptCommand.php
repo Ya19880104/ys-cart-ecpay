@@ -11,7 +11,7 @@ use YangSheep\YSCartEcpay\Support\OrderPaymentDetail;
 use YangSheep\YSCartEcpay\Support\Utf8Text;
 
 /**
- * 退款 attempt 人工核定 CLI（v0.3.0，CODEX 終審 F4）
+ * 退款 attempt 人工核定 CLI（v0.3.0）
  *
  * 這個命令**只讀不寫**。
  *
@@ -48,7 +48,7 @@ final class EcpayRefundAttemptCommand {
 		$raw = (string) ( $order->payment_detail ?? '{}' );
 		$detail = '' === $raw ? [] : json_decode( $raw, true );
 
-		// 🔴 #2F：JSON 損壞不得被當成「沒有紀錄」。人工核定時最需要看到資料的
+		// 🔴 JSON 損壞不得被當成「沒有紀錄」。人工核定時最需要看到資料的
 		// 場合，正是資料出問題的時候。
 		if ( ! is_array( $detail ) ) {
 			\WP_CLI::error( sprintf(
@@ -147,7 +147,7 @@ final class EcpayRefundAttemptCommand {
 				\WP_CLI::log( sprintf( '   註記      %s', (string) $entry['note'] ) );
 			}
 
-			// 🔴 v0.3.0（#2G）：**每一筆 operation 事實都要看得到，一個欄位都不省。**
+			// 🔴 v0.3.0：**每一筆 operation 事實都要看得到，一個欄位都不省。**
 			//
 			// 人工核定要回答的問題是「綠界那邊到底發生了什麼」。少印一個 RtnMsg 或
 			// transport 分類，核定的人就得回頭翻 log——而 log 可能已經輪替掉了。
@@ -195,7 +195,7 @@ final class EcpayRefundAttemptCommand {
 	}
 
 	/**
-	 * 把任意值印成一行可讀的字串（CLI 用，v0.3.0，#2G）
+	 * 把任意值印成一行可讀的字串（CLI 用，v0.3.0）
 	 *
 	 * 巢狀結構不省略——JSON 一行印出來，總比印 `Array` 好；長字串截斷但**標示**
 	 * 截斷過，不讓人誤以為那就是完整內容。
@@ -292,19 +292,19 @@ final class EcpayRefundAttemptCommand {
 			(string) ( $entry['gwsr'] ?? '-' )
 		) );
 
+		// 請求編號可能是操作者打的，也可能是後台帶進來、寫進紀錄的：格式不對就不組指令。
+		$command = \YangSheep\YSCartEcpay\Payment\CoreRefundAuthorization::resolve_command( $order_id, $request_id, 'done' === $mark ? 'paid' : 'aborted' );
 		\WP_CLI::error(
-			'本命令不再自行核定 —— 人工復原只有一個入口，請執行：' . PHP_EOL . PHP_EOL
-				. '  wp ys-cart refund-finalization resolve'
-				. ' --order=' . $order_id
-				. ' --request=' . $request_id
-				. ' --mark=' . ( 'done' === $mark ? 'paid' : 'aborted' ) . PHP_EOL . PHP_EOL
+			( null === $command
+				? '本命令不再自行核定 —— 人工復原只有一個入口：wp ys-cart refund-finalization resolve。' . \YangSheep\YSCartEcpay\Payment\CoreRefundAuthorization::BAD_REQUEST_ID . PHP_EOL . PHP_EOL
+				: '本命令不再自行核定 —— 人工復原只有一個入口，請執行：' . PHP_EOL . PHP_EOL . '  ' . $command . PHP_EOL . PHP_EOL )
 				. '它會續作核心帳務，並在同一次操作內同步解除本外掛的退款凍結'
 				. '（gateway／金額／交易指紋三道核對會在同一個 CAS 內重跑）。'
 		);
 	}
 
 	/**
-	 * 監聽核心 finalization 人工核定，同步核定本外掛的退款 attempt（CODEX 終審 R8-F3）
+	 * 監聽核心 finalization 人工核定，同步核定本外掛的退款 attempt
 	 *
 	 * 雙 ledger 死結：核心 `_ys_refund_finalization` 與本外掛 `_ys_ecpay_refunds` 各自
 	 * 凍結——只解其一，另一邊仍擋住所有新退款（核心 submitting 擋在 gateway 呼叫前；
@@ -313,17 +313,17 @@ final class EcpayRefundAttemptCommand {
 	 * 標為 done（paid）／failed（aborted），達成「一個命令解除兩套 ledger」。
 	 */
 	public static function register_core_sync(): void {
-		// R9-F3：改用 **filter** 回報 typed 結果——CAS 失敗時 core 必須能把「本外掛
+		// 改用 **filter** 回報 typed 結果——CAS 失敗時 core 必須能把「本外掛
 		// ledger 尚未解除」透傳給操作者；舊版單向 action 只在本地記 CRITICAL，CLI 仍
 		// 顯示成功，運維會誤以為兩套 ledger 都已解除。
 		add_filter( 'ys_ec_refund_finalization_sync', [ self::class, 'on_core_resolved' ], 10, 5 );
 
-		// R10-F4：向 core 宣告「ECPay 信用卡退款有 provider ledger、核定必須同步」——
+		// 向 core 宣告「ECPay 信用卡退款有 provider ledger、核定必須同步」——
 		// 若本外掛未載入（listener 缺席），core 依此宣告把「零回報」判為同步失敗，
 		// 不得被當成功（否則本外掛的全單凍結會被遺忘）。
 		add_filter( 'ys_ec_refund_finalization_requires_sync', [ self::class, 'declare_requires_sync' ], 10, 2 );
 
-		// R13-F4：宣告同時寫入 core 的 durable 登記表（option、本外掛停用後仍在）——
+		// 宣告同時寫入 core 的 durable 登記表（option、本外掛停用後仍在）——
 		// legacy core entry（缺 pre-send 判定值）據此 fail-closed，runtime filter 缺席
 		// 不再被誤判成「無需同步」。register_sync_provider 冪等（已登記即 return）。
 		if ( class_exists( '\YangSheep\Ecommerce\Handlers\YSRefundHandler' )
@@ -348,7 +348,7 @@ final class EcpayRefundAttemptCommand {
 	 * @param array             $core_entry 核心 ledger entry（僅供除錯）
 	 * @return array<int, array> 附加本外掛的 typed result（provider／success／message）
 	 */
-	/** 本外掛的 gateway id（core sync 結果匹配 owner 用——R12-F4）。 */
+	/** 本外掛的 gateway id（core sync 結果匹配 owner 用）。 */
 	private const GATEWAY_ID = 'ys_ec_ecpay_credit';
 
 	public static function on_core_resolved( array $results, int $order_id, string $request_id, string $mark, array $core_entry = [] ): array {
@@ -378,8 +378,8 @@ final class EcpayRefundAttemptCommand {
 				$current = is_array( $ledger[ $request_id ] ?? null ) ? $ledger[ $request_id ] : null;
 
 				if ( null === $current ) {
-					$decision = [ 'action' => 'missing' ];
-					return null; // 非本外掛的退款 → 無需同步、無需回報
+					$decision = self::without_attempt( $fresh, $request_id, $mark, $snapshot_gateway );
+					return null; // 沒有可以同步的紀錄，只回報事實
 				}
 
 				// (1) 🔴 core entry 以**這一次 CAS 讀到的**值重驗。
@@ -404,15 +404,15 @@ final class EcpayRefundAttemptCommand {
 
 				// (1b) core 的終態必須與這次要寫的方向一致。core 說 aborted、我們卻
 				// 要把 provider ledger 標成 done，兩邊會永久互相矛盾。
-				// 🔴 #2F：接受 Core **實際**會寫出來的狀態。
+				// 🔴 接受 Core **實際**會寫出來的狀態。
 				//
 				// Core 在呼叫我們之前就已經把 paid 的 entry 標成 `provider_done`、
 				// 把 aborted 的標成 `aborted_provider_rejected`。舊版只認
 				// paid/aborted/submitting，於是每一次人工核定的同步都必然被拒——
 				// provider ledger 永遠留在 pending，凍結永遠解不開。
-				// 🔴 v0.3.0（#2G）：**只接受 Core 實際寫得出來的那一個 terminal tuple。**
+				// 🔴 v0.3.0：**只接受 Core 實際寫得出來的那一個 terminal tuple。**
 				//
-				// #2F 接受了一整排狀態（paid／submitting／provider_done…）。那太寬：
+				// 較早的修正接受了一整排狀態（paid／submitting／provider_done…）。那太寬：
 				// `submitting` 代表「核定還沒完成」，把 provider ledger 標成終態等於
 				// 在核心還沒下結論之前就解除凍結；`paid`／`failed`／`aborted` 這些
 				// 名稱核心根本不會寫進 `status`。
@@ -520,8 +520,41 @@ final class EcpayRefundAttemptCommand {
 		$manual        = '——請人工核對後重新執行 wp ys-cart refund-finalization resolve';
 
 		if ( 'missing' === $sync_action ) {
-			return $results; // 無此 attempt → 不回報
+			return $results; // 不是本外掛要回報的退款 → 不回報
 		}
+
+		// 記成已退款時，YS CART 已經把這筆記成退好了，本外掛卻沒有送出過它，要請人到綠界後台確認錢實際有沒有退。
+		$no_attempt = 'paid' === $mark
+			? '綠界外掛沒有送出過這筆退款，請到綠界後台確認這筆錢實際有沒有退。'
+			: '綠界外掛沒有這筆退款的送出紀錄。';
+
+		if ( 'not_sent' === $sync_action ) {
+			$message = $no_attempt . '這筆沒有凍結要解除';
+			if ( 'paid' === $mark ) {
+				YSLogger::warning( 'ecpay', '核心核定為已退款，但本外掛沒有這筆退款的送出紀錄', [
+					'order_id'   => $order_id,
+					'request_id' => $request_id,
+				] );
+				// 同步成功時 YS CART 不顯示外掛的回報，所以在命令列另外印出來。
+				if ( defined( 'WP_CLI' ) && WP_CLI && class_exists( '\WP_CLI' ) ) {
+					\WP_CLI::warning( $message );
+				}
+			}
+			$results[] = [
+				'provider'   => 'ecpay',
+				'gateway_id' => self::GATEWAY_ID,
+				'success'    => true,
+				'message'    => $message,
+			];
+			return $results;
+		}
+
+		// 還凍結的另一筆：請求編號格式不對時不組指令。
+		$frozen_id     = is_array( $sync_decision ) ? (string) ( $sync_decision['frozen_id'] ?? '' ) : '';
+		$frozen_paid   = \YangSheep\YSCartEcpay\Payment\CoreRefundAuthorization::resolve_command( $order_id, $frozen_id, 'paid' );
+		$other_pending = $no_attempt . ( null === $frozen_paid
+			? '還凍結的是另一筆退款，它還沒有記下結果。' . \YangSheep\YSCartEcpay\Payment\CoreRefundAuthorization::BAD_REQUEST_ID
+			: sprintf( '還凍結的是另一筆退款（請求 %1$s），它還沒有記下結果。請到綠界後台核對那一筆：已經完成時執行 %2$s，沒有完成時把指令裡的 paid 改成 aborted 再執行', $frozen_id, $frozen_paid ) );
 
 		$refusals = [
 			'gateway_mismatch'         => sprintf(
@@ -529,7 +562,7 @@ final class EcpayRefundAttemptCommand {
 				'' !== $snapshot_gateway ? $snapshot_gateway : '缺',
 				$manual
 			),
-			'core_entry_gone'          => 'core 的退款請求在同步期間消失了，無法核對' . $manual,
+			'core_entry_gone'          => '同步時讀不到 core 的退款請求，這次沒有同步' . $manual,
 			'core_status_inconsistent' => sprintf(
 				'core 的狀態（%s）不是本次方向（%s）唯一接受的終態'
 					. '（paid→provider_done／aborted→aborted_provider_rejected）%s',
@@ -542,10 +575,11 @@ final class EcpayRefundAttemptCommand {
 				is_array( $sync_decision ) ? (string) ( $sync_decision['flag'] ?? '?' ) : '?',
 				$manual
 			),
-			'amount_unverifiable'      => 'attempt 金額無法核對（core 或 ecpay entry 缺 amount）' . $manual,
+			'amount_unverifiable'      => 'core 或 ecpay 的退款紀錄沒有可用的 amount，金額沒有比對，這次沒有同步' . $manual,
 			'amount_mismatch'          => 'attempt 金額不符——疑錯單' . $manual,
-			'fingerprint_unverifiable' => 'attempt 交易 fingerprint 無法核對（legacy attempt 或訂單缺識別碼）' . $manual,
+			'fingerprint_unverifiable' => 'attempt 或訂單缺少識別碼，交易 fingerprint 沒有比對，這次沒有同步' . $manual,
 			'fingerprint_mismatch'     => 'attempt 交易 fingerprint 不符——疑錯單' . $manual,
+			'not_sent_other_pending'   => $other_pending,
 			'conflict'                 => sprintf(
 				'attempt 已為 %s，與核心核定（%s）衝突——請人工核對兩邊紀錄',
 				is_array( $sync_decision ) ? (string) ( $sync_decision['status'] ?? '?' ) : '?',
@@ -580,16 +614,15 @@ final class EcpayRefundAttemptCommand {
 				'request_id' => $request_id,
 				'mark'       => $mark,
 			] );
-			// R9-F3：回報失敗給 core，讓 CLI 明確顯示「核心已核定，但本外掛未解除凍結」
-			// 並附上手動補救指令。
+			// 回報失敗給 core，讓 CLI 明確顯示「核心已核定，但本外掛未解除凍結」
+			// 並附上手動補救指令（請求編號格式不對時不組指令）。
+			$retry     = \YangSheep\YSCartEcpay\Payment\CoreRefundAuthorization::resolve_command( $order_id, $request_id, $mark );
 			$results[] = [
 				'provider'   => 'ecpay',
 				'gateway_id' => self::GATEWAY_ID,
 				'success'    => false,
-				'message'    => 'CAS 落敗（payment_detail 於期間被改寫），退款 attempt 仍為 pending；請重新執行'
-					. ' wp ys-cart refund-finalization resolve --order=' . $order_id
-					. ' --request=' . $request_id
-					. ' --mark=' . $mark,
+				'message'    => 'CAS 落敗（payment_detail 於期間被改寫），退款 attempt 仍為 pending；'
+					. ( null === $retry ? \YangSheep\YSCartEcpay\Payment\CoreRefundAuthorization::BAD_REQUEST_ID : '請重新執行 ' . $retry ),
 			];
 			return $results;
 		}
@@ -608,5 +641,44 @@ final class EcpayRefundAttemptCommand {
 		];
 
 		return $results;
+	}
+
+	/**
+	 * 核心核定的退款在本外掛沒有紀錄時，要回報什麼。
+	 *
+	 * 送到綠界之前一定先寫下紀錄，所以沒有紀錄＝本外掛沒有送出這筆退款，也沒有它的凍結要解除。不回報的話，
+	 * 核心會當成沒有同步，顯示「尚未解除凍結」。還有別筆退款沒有記下結果時，這張訂單仍然凍結，要說是哪一筆。
+	 *
+	 * 回 `missing`（不回報）：不是本外掛送金流的退款、核心的終態不完整、本外掛的紀錄讀不出來，或另外留有送出時的事實。
+	 *
+	 * @param array<string,mixed> $detail 這一次 CAS 讀到的 payment_detail
+	 * @return array{action:string, frozen_id?:string}
+	 */
+	private static function without_attempt( array $detail, string $request_id, string $mark, string $snapshot_gateway ): array {
+		$ledger  = $detail['_ys_ecpay_refunds'] ?? [];
+		$core    = $detail['_ys_refund_finalization'][ $request_id ] ?? null;
+		$core    = is_array( $core ) ? $core : [];
+		$done    = true === ( $core['provider_done'] ?? null );
+		$settled = 'paid' === $mark
+			? 'provider_done' === ( $core['status'] ?? null ) && $done
+			: 'aborted_provider_rejected' === ( $core['status'] ?? null ) && true === ( $core['finalized'] ?? null ) && ! $done;
+
+		if ( ! $settled
+			|| self::GATEWAY_ID !== ( $core['gateway_id'] ?? null )
+			|| self::GATEWAY_ID !== $snapshot_gateway
+			|| ! empty( $core['record_only'] )
+			|| ! is_array( $ledger )
+			|| array_key_exists( $request_id, $ledger )
+			|| ! empty( $detail['_ys_ecpay_orphan_facts'][ $request_id ] ) ) {
+			return [ 'action' => 'missing' ];
+		}
+
+		foreach ( $ledger as $frozen_id => $entry ) {
+			if ( 'pending' === ( $entry['status'] ?? '' ) ) {
+				return [ 'action' => 'not_sent_other_pending', 'frozen_id' => (string) $frozen_id ];
+			}
+		}
+
+		return [ 'action' => 'not_sent' ];
 	}
 }

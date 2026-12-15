@@ -170,6 +170,53 @@ namespace {
 	$assert( 'https://ecpayment-stage.ecpay.com.tw' === EcpgClient::trade_host( true ) && 'https://ecpayment.ecpay.com.tw' === EcpgClient::trade_host( false ), 'D2 trade host follows test_mode' );
 	$assert( 'https://ecpg-stage.ecpay.com.tw/Scripts/sdk-1.0.0.js?t=20210121100116' === EcpgClient::sdk_url( true ) && str_starts_with( EcpgClient::sdk_url( false ), 'https://ecpg.ecpay.com.tw/' ), 'D3 SDK script comes from the matching ecpg host' );
 
+	// CTRL1015-ECPAY-0514-T1-RCA 續二：交給瀏覽器的 3D 驗證網址只接受 https、主機以「.ecpay.com.tw」結尾（要有點號邊界）、
+	// 不帶 userinfo、port 只能省略或 443。官方沒寫 3D 頁的主機，所以不寫死主機名；環境區分靠交付檢查的商店代號與環境，
+	// 不靠主機名。
+	$three_d_cases = [
+		[ 'https://ecpg-stage.ecpay.com.tw/Fixture/ThreeD?tk=abc', '' ],
+		[ 'https://ECPG-STAGE.ecpay.com.tw/Fixture/ThreeD', '' ],
+		[ 'https://payment-stage.ecpay.com.tw:443/Fixture/ThreeD', '' ],
+		[ 'https://ecpg.ecpay.com.tw/Fixture/ThreeD', '' ],
+		[ 'https://3ds-acs.ecpay.com.tw/Fixture/ThreeD', '' ],
+		[ 'https://acs.bank-3d.ecpay.com.tw/Fixture/ThreeD', '' ],
+		[ 'https://ecpay.com.tw/Fixture/ThreeD', 'three_d_url_host_not_allowed' ],
+		[ 'https://ecpay.com.tw.evil.example/Fixture/ThreeD', 'three_d_url_host_not_allowed' ],
+		[ 'https://ecpg-stage.ecpay.com.tw.evil.example/Fixture/ThreeD', 'three_d_url_host_not_allowed' ],
+		[ 'https://xecpay.com.tw/Fixture/ThreeD', 'three_d_url_host_not_allowed' ],
+		[ 'https://evil-ecpay.com.tw/Fixture/ThreeD', 'three_d_url_host_not_allowed' ],
+		[ 'https://ecpg.ecpay.com.tw./Fixture/ThreeD', 'three_d_url_host_not_allowed' ],
+		[ 'https://ecpg.ecpay.com.tw%2eevil.example/Fixture/ThreeD', 'three_d_url_host_not_allowed' ],
+		[ 'https://-bad.ecpay.com.tw/Fixture/ThreeD', 'three_d_url_host_not_allowed' ],
+		[ 'https://3durl.com.tw/Fixture/ThreeD', 'three_d_url_host_not_allowed' ],
+		[ 'https://127.0.0.1/Fixture/ThreeD', 'three_d_url_host_not_allowed' ],
+		[ 'http://ecpg-stage.ecpay.com.tw/Fixture/ThreeD', 'three_d_url_not_https' ],
+		[ 'javascript:alert(1)', 'three_d_url_not_https' ],
+		[ '//ecpg-stage.ecpay.com.tw/Fixture/ThreeD', 'three_d_url_not_https' ],
+		[ 'https://evil.example@ecpg-stage.ecpay.com.tw/Fixture/ThreeD', 'three_d_url_malformed' ],
+		[ 'https://user:pass@ecpg.ecpay.com.tw/Fixture/ThreeD', 'three_d_url_malformed' ],
+		[ 'https://evil.example\\@ecpg-stage.ecpay.com.tw/Fixture/ThreeD', 'three_d_url_malformed' ],
+		[ 'https://ecpg-stage.ecpay.com.tw:8443/Fixture/ThreeD', 'three_d_url_malformed' ],
+		[ 'https://ecpg-stage.ecpay.com.tw:80/Fixture/ThreeD', 'three_d_url_malformed' ],
+		[ "https://ecpg-stage.ecpay.com.tw/Fixture/ThreeD\nLocation: x", 'three_d_url_malformed' ],
+		[ 'https:///Fixture/ThreeD', 'three_d_url_malformed' ],
+	];
+	$three_d_mismatches = [];
+	foreach ( $three_d_cases as [ $three_d_url, $three_d_expect ] ) {
+		try {
+			$three_d_got = EcpgClient::three_d_url_rejection( $three_d_url );
+		} catch ( \Throwable $three_d_error ) {
+			$three_d_got = 'threw:' . get_class( $three_d_error );
+		}
+		if ( $three_d_expect !== $three_d_got ) {
+			$three_d_mismatches[] = json_encode( [ $three_d_url, $three_d_got ] );
+		}
+	}
+	if ( [] !== $three_d_mismatches ) {
+		echo '  NOTE three_d_url_rejection mismatches: ' . implode( ' ', $three_d_mismatches ) . "\n";
+	}
+	$assert( [] === $three_d_mismatches, 'D4 ThreeDURL handed to the browser must be https on a host ending in .ecpay.com.tw with a dot boundary (any subdomain, any environment); bare/suffix-look-alike/prefix-look-alike/trailing-dot/encoded/IP hosts, http, userinfo, backslash, non-443 ports and control characters are refused with fixed codes' );
+
 	// ── E. 送出前置 ──────────────────────────────────────────────────────────
 	$client = new EcpgClient();
 	$reset();
@@ -198,7 +245,7 @@ namespace {
 	$assert( EcpgClient::OUTCOME_SUCCESS === $r['outcome'] && 0 === YSPaymentDispatch::$submitted_calls, 'E5 non-authorising endpoint never touches the dispatch' );
 	$req = $GLOBALS['ys_ecpg_requests'][0];
 	$assert( 'https://ecpg-stage.ecpay.com.tw/Merchant/GetTokenbyTrade' === $req['url'], 'E6 token endpoint goes to the ecpg stage host' );
-	$assert( 20 === $req['args']['timeout'], 'E7 non-authorising timeout is 20s' );
+	$assert( 30 === $req['args']['timeout'], 'E7 non-authorising timeout is 30s' );
 	$sent = json_decode( (string) $req['args']['body'], true );
 	$assert( [ 'MerchantID', 'RqHeader', 'Data' ] === array_keys( $sent ) && '3002607' === $sent['MerchantID'] && is_int( $sent['RqHeader']['Timestamp'] ), 'E8 request body is the three-key envelope' );
 	$payload = EcpgAesCodec::decrypt( $sent['Data'], $key, $iv );
@@ -209,7 +256,7 @@ namespace {
 	$GLOBALS['ys_ecpg_next_response'] = $http( $reply( [ 'RtnCode' => 1, 'OrderInfo' => [ 'TradeNo' => 'T1', 'TradeStatus' => '1' ] ] ) );
 	$r = $client->create_payment_with_card_id( [ 'BindCardID' => 'b' ] );
 	$req = $GLOBALS['ys_ecpg_requests'][0];
-	$assert( EcpgClient::OUTCOME_SUCCESS === $r['outcome'] && 1 === YSPaymentDispatch::$submitted_calls && 35 === $req['args']['timeout'], 'E11 authorising endpoint marks submitted first and uses the 35s timeout' );
+	$assert( EcpgClient::OUTCOME_SUCCESS === $r['outcome'] && 1 === YSPaymentDispatch::$submitted_calls && 30 === $req['args']['timeout'], 'E11 authorising endpoint marks submitted first and uses the same 30s timeout' );
 	$assert( [ 'merchant_id' => '3002607', 'environment' => 'stage' ] === ( $r['credential_context'] ?? null ), 'E11b classified provider response carries only its verified non-secret merchant/environment snapshot' );
 	$assert( 'https://ecpg-stage.ecpay.com.tw/Merchant/CreatePaymentWithCardID' === $req['url'], 'E12 CreatePaymentWithCardID path' );
 

@@ -8,16 +8,26 @@ defined( 'ABSPATH' ) || exit;
 use YangSheep\Ecommerce\DTOs\YSPaymentDetailDTO;
 use YangSheep\Ecommerce\Models\YSOrder;
 use YangSheep\YSCartEcpay\Ecpg\EcpgOrderContext;
+use YangSheep\YSCartEcpay\Ecpg\EcpgSettlement;
+use YangSheep\YSCartEcpay\Payment\EcpayLatePaidNotify;
 use YangSheep\YSCartEcpay\Payment\EcpayPaymentAttempt;
 use YangSheep\Ecommerce\Security\YSInboundPermission;
 use YangSheep\Ecommerce\Services\Payment\YSPaymentLifecycleService;
 use YangSheep\Ecommerce\Utils\YSLogger;
+use YangSheep\YSCartEcpay\Support\EcpayAmount;
 use YangSheep\YSCartEcpay\Support\CheckMacValue;
+use YangSheep\YSCartEcpay\Support\InboundVerification;
 use YangSheep\YSCartEcpay\Support\OrderPaymentDetail;
 use YangSheep\YSCartEcpay\Support\ProviderMaintenanceLock;
 use YangSheep\YSCartEcpay\Support\Settings;
 
 final class EcpayPaymentController {
+	private const NOTIFY_CONTEXT = 'ecpay_notify';
+	private const INFO_CONTEXT = 'ecpay_payment_info';
+	private const RETURN_CONTEXT = 'ecpay_return';
+	private const NOTIFY_RATE = [ 300, 60 ];
+	private const RETURN_RATE = [ 600, 60 ];
+
 	public static function register_routes(): void {
 		$controller = new self();
 
@@ -41,44 +51,46 @@ final class EcpayPaymentController {
 	}
 
 	public static function notify_permission( \WP_REST_Request $request ) {
-		return self::inbound_permission( 'ecpay_notify', [
+		return self::inbound_permission( self::NOTIFY_CONTEXT, [
 			'body_max_bytes' => 65536,
-			'rate_limit'     => [ 300, 60 ],
+			'rate_limit'     => self::NOTIFY_RATE,
 			'allowed_types'  => [ 'application/x-www-form-urlencoded' ],
 		], $request );
 	}
 
 	public static function payment_info_permission( \WP_REST_Request $request ) {
-		return self::inbound_permission( 'ecpay_payment_info', [
+		return self::inbound_permission( self::INFO_CONTEXT, [
 			'body_max_bytes' => 65536,
-			'rate_limit'     => [ 300, 60 ],
+			'rate_limit'     => self::NOTIFY_RATE,
 			'allowed_types'  => [ 'application/x-www-form-urlencoded' ],
 		], $request );
 	}
 
 	public static function return_permission( \WP_REST_Request $request ) {
-		return self::inbound_permission( 'ecpay_return', [
+		return self::inbound_permission( self::RETURN_CONTEXT, [
 			'body_max_bytes' => 65536,
-			'rate_limit'     => [ 600, 60 ],
+			'rate_limit'     => self::RETURN_RATE,
 			'allowed_types'  => [],
 			'verify_ip'      => false,
 		], $request );
 	}
 
 	private static function inbound_permission( string $context, array $opts, \WP_REST_Request $request ) {
-		if ( ! class_exists( YSInboundPermission::class ) ) {
-			return true;
-		}
-
-		$callback = YSInboundPermission::build( $context, $opts );
-		return $callback( $request );
+		return InboundVerification::callback_permission( $request, $context, $opts );
 	}
 
 	public function notify( \WP_REST_Request $request ): void {
 		$params = $this->params( $request );
 		$verified_identity = null;
-		if ( ! $this->verify_payment_payload( $params, $verified_identity ) || ! is_array( $verified_identity ) ) {
+		$failure = null;
+		if ( ! $this->verify_payment_payload( $params, $verified_identity, $failure ) || ! is_array( $verified_identity ) ) {
+			$limited = InboundVerification::rejection( $request, self::NOTIFY_CONTEXT, self::NOTIFY_RATE, $failure );
+			if ( null !== $limited ) {
+				$this->respond_text( '0|Unable to verify request', InboundVerification::error_status( $limited ) );
+				return;
+			}
 			$this->respond_text( '0|Invalid CheckMacValue', 400 );
+			return;
 		}
 
 		$order = $this->find_order_by_merchant_trade_no( (string) ( $params['MerchantTradeNo'] ?? '' ) );
@@ -94,8 +106,7 @@ final class EcpayPaymentController {
 		if ( null === $detail_now ) {
 			$this->respond_text( '0|Persist Failed', 500 );
 		}
-		$received_raw    = (string) ( $params['TradeAmt'] ?? '' );
-		$received_amount = 1 === preg_match( '/^[1-9][0-9]*$/D', $received_raw ) ? (int) $received_raw : 0;
+		$received_amount   = EcpayAmount::from_wire( $params['TradeAmt'] ?? null ) ?? 0;
 		$merchant_trade_no = (string) ( $params['MerchantTradeNo'] ?? '' );
 		$merchant_id       = (string) $verified_identity['merchant_id'];
 		$environment       = (string) $verified_identity['environment'];
@@ -123,6 +134,11 @@ final class EcpayPaymentController {
 			$merchant_id,
 			$environment
 		) ) {
+			if ( EcpayPaymentAttempt::ACTION_SUCCESS === $action ) {
+				// 已歸檔付款嘗試的成功付款不再 ACK 且零寫入（見 EcpayLatePaidNotify）。
+				$this->settle_late_paid( $order, $detail_now, $params, $merchant_id, $environment, true );
+				return;
+			}
 			YSLogger::warning( 'ecpay', '收到已歸檔付款嘗試的延遲通知；已 ACK 且零寫入', [
 				'order_id' => (int) $order->id,
 			] );
@@ -131,8 +147,7 @@ final class EcpayPaymentController {
 		$charged         = $detail_now['ecpay_charged_amount'] ?? null;
 		if ( $received_amount <= 0
 			|| ( array_key_exists( 'ecpay_charged_amount', $detail_now )
-				&& ( ! ( is_int( $charged ) || ( is_string( $charged ) && 1 === preg_match( '/^[1-9][0-9]*$/D', $charged ) ) )
-					|| (int) $charged !== $received_amount ) ) ) {
+				&& EcpayAmount::from_wire( $charged ) !== $received_amount ) ) {
 			$this->respond_text( '0|Amount Mismatch', 400 );
 		}
 		$callback_claim = EcpayPaymentAttempt::callback_claim(
@@ -145,7 +160,20 @@ final class EcpayPaymentController {
 			$action
 		);
 		if ( null === $callback_claim ) {
+			if ( EcpayPaymentAttempt::ACTION_SUCCESS === $action ) {
+				// 綁不上目前付款嘗試的成功付款（例如派送已收尾成失敗之後才付完）不再 ACK 且零寫入。
+				$this->settle_late_paid( $order, $detail_now, $params, $merchant_id, $environment, false );
+				return;
+			}
 			YSLogger::warning( 'ecpay', '付款通知屬於過時或無法證明的付款嘗試；已 ACK 且零寫入', [
+				'order_id' => (int) $order->id,
+			] );
+			$this->respond_text( '1|OK' );
+		}
+		// v0.5.14：站內付訂單只由它自己的 ReturnURL／OrderResultURL 回呼與查單決定狀態。
+		// 一般綠界通知不准替它改狀態：零寫入、ACK、記 warning。站內付建單給綠界的 ReturnURL 是 /ecpay/ecpg/return。
+		if ( EcpgOrderContext::GATEWAY_ID === (string) ( $callback_claim['gateway_id'] ?? '' ) ) {
+			YSLogger::warning( 'ecpay', '一般綠界付款通知對到站內付訂單；已 ACK 且零寫入，交給站內付回呼與查單處理', [
 				'order_id' => (int) $order->id,
 			] );
 			$this->respond_text( '1|OK' );
@@ -155,53 +183,12 @@ final class EcpayPaymentController {
 		$guard  = EcpayPaymentAttempt::callback_guard( $callback_claim );
 		$installment_fallback = false;
 		if ( '1' === (string) ( $params['RtnCode'] ?? '' ) ) {
-			// v0.3.0：持久化信用卡授權單號 gwsr（NeedExtraPaidInfo=Y 回傳、已過
-			// CheckMacValue 驗證）——退款的關帳狀態查詢（CreditDetail/QueryTrade）依賴它。
-			// v0.3.0：連同**卡別方案的權威欄位**一起持久化。這些值來自已通過
-			// CheckMacValue 驗證的付款通知，是我們唯一能證明「這筆是不是分期／
-			// 紅利」的來源；退款時的 gate 需要它們，而 QueryTradeInfo 不保證每一
-			// 種交易都會回傳同樣的欄位。
-			//
-			// `stage`（分期期數）與 `red_*`（紅利折抵）即使是 0 也要存——「明確為 0」
-			// 與「沒有這個欄位」是兩種不同的證據狀態，後者不能被當成前者。
-			$program_fields = [];
-			foreach ( [ 'stage', 'stast', 'staed', 'red_dan', 'red_de_amt', 'red_ok_amt', 'red_yet', 'eci' ] as $program_key ) {
-				if ( array_key_exists( $program_key, $params ) ) {
-					$program_fields[ 'ecpay_' . $program_key ] = sanitize_text_field( (string) $params[ $program_key ] );
-				}
-			}
-			$program_fields['ecpay_payment_type'] = sanitize_text_field( (string) ( $params['PaymentType'] ?? '' ) );
-
-			// 🔴 v0.4.0：分期落空的偵測。
-			//
-			// 綠界官方在「信用卡分期付款」明載：**「若廠商未開通刷卡分期期數時，
-			// 交易會自動改為信用卡一次付清。」**
-			//
-			// 這是一個看起來完全成功的失敗：`RtnCode=1`、金額相符、訂單轉為已付款，
-			// 但消費者選的是分期、實際被一次扣完。沒有任何既有檢查會發現它——金額
-			// 核對比的是我們送出的金額，而那個金額本來就沒變。
-			//
-			// `stage` 是唯一的證據：它是綠界回報的**實際**期數。分期方式付款卻收到
-			// stage < 2，就代表落回一次付清。這裡不擋 ACK（款項確實收到了，拒絕
-			// ACK 只會讓綠界無止盡重送），而是留下明確的證據與一筆 error log，讓
-			// 業主查得到「為什麼客人抱怨沒有分期」。
-			//
-			// 🔴 日後若加上「我們自己按期數加費」，這條檢查會從稽核升級為對帳關鍵：
-			// 落回一次付清代表消費者被多收了手續費卻沒拿到分期。
-			$paid_method = (string) ( $callback_claim['gateway_id'] ?? '' );
-			if ( 'ys_ec_ecpay_credit_installment' === $paid_method && array_key_exists( 'stage', $params ) ) {
-				$reported_stage = (int) $program_fields['ecpay_stage'];
-				if ( $reported_stage < 2 ) {
-					$program_fields['ecpay_installment_fallback'] = '1';
-					$installment_fallback = true;
-				}
-			}
-
-			$gwsr = sanitize_text_field( (string) ( $params['gwsr'] ?? '' ) );
-			$callback_fields = $program_fields;
-			if ( '' !== $gwsr ) {
-				$callback_fields['gwsr'] = $gwsr;
-			}
+			// 證據欄位（gwsr、分期／紅利、付款方式）與分期落空偵測見 paid_callback_evidence()；
+			// 晚到的成功付款用同一份。
+			$evidence             = $this->paid_callback_evidence( $params, (string) ( $callback_claim['gateway_id'] ?? '' ) );
+			$program_fields       = $evidence['program_fields'];
+			$installment_fallback = $evidence['installment_fallback'];
+			$callback_fields      = $evidence['fields'];
 
 			// v0.3.0：TradeNo 是退款、對帳、客服查詢的唯一交易識別碼。
 			//
@@ -255,6 +242,19 @@ final class EcpayPaymentController {
 			// receipt; never ACK a late paid callback based only on the stale read.
 			$this->intercept_late_callback( $order, $params, $merchant_id, $environment, $action, true );
 		}
+		// 綁得上目前付款嘗試的成功通知，核心以訂單已結束、未付款拒絕
+		// （不可重試）。照外掛的已結束記號流程留記號、外掛備註與 CRITICAL（EcpayLatePaidNotify::record_refused_closed()）；只有記號沒落盤
+		// 才 500，店家信沒寄出照樣 ACK（說明寫在同一則外掛備註）。
+		if ( EcpayPaymentAttempt::ACTION_SUCCESS === $action && is_array( $transition )
+			&& empty( $transition['success'] ) && empty( $transition['retryable'] )
+			&& 'stale' !== (string) ( $transition['outcome'] ?? '' ) ) {
+			$refused_from = is_string( $transition['from'] ?? null ) ? (string) $transition['from'] : (string) ( $order->status ?? '' );
+			if ( isset( EcpgSettlement::closed_unpaid_states()[ $refused_from ] )
+				&& ! EcpayLatePaidNotify::may_ack( EcpayLatePaidNotify::record_refused_closed( $order, $refused_from, $params, $trade_no, $received_amount ) ) ) {
+				$this->respond_text( '0|Persist Failed', 500 );
+				return;
+			}
+		}
 		if ( ! $this->transition_persisted( $transition, (int) $order->id, 'notify' ) ) {
 			$this->respond_text( '0|Persist Failed', 500 );
 			return;
@@ -270,11 +270,125 @@ final class EcpayPaymentController {
 		$this->respond_text( '1|OK' );
 	}
 
+	/**
+	 * 付款成功通知要隨已付款轉移一起寫進付款明細的證據欄位，與分期是否落回一次付清。
+	 *
+	 * v0.3.0：持久化信用卡授權單號 gwsr（NeedExtraPaidInfo=Y 回傳、已過
+	 * CheckMacValue 驗證）——退款的關帳狀態查詢（CreditDetail/QueryTrade）依賴它。
+	 * v0.3.0：連同**卡別方案的權威欄位**一起持久化。這些值來自已通過
+	 * CheckMacValue 驗證的付款通知，是我們唯一能證明「這筆是不是分期／
+	 * 紅利」的來源；退款時的 gate 需要它們，而 QueryTradeInfo 不保證每一
+	 * 種交易都會回傳同樣的欄位。
+	 *
+	 * `stage`（分期期數）與 `red_*`（紅利折抵）即使是 0 也要存——「明確為 0」
+	 * 與「沒有這個欄位」是兩種不同的證據狀態，後者不能被當成前者。
+	 *
+	 * 🔴 v0.4.0：分期落空的偵測。
+	 *
+	 * 綠界官方在「信用卡分期付款」明載：**「若廠商未開通刷卡分期期數時，
+	 * 交易會自動改為信用卡一次付清。」**
+	 *
+	 * 這是一個看起來完全成功的失敗：`RtnCode=1`、金額相符、訂單轉為已付款，
+	 * 但消費者選的是分期、實際被一次扣完。沒有任何既有檢查會發現它——金額
+	 * 核對比的是我們送出的金額，而那個金額本來就沒變。
+	 *
+	 * `stage` 是唯一的證據：它是綠界回報的**實際**期數。分期方式付款卻收到
+	 * stage < 2，就代表落回一次付清。這裡不擋 ACK（款項確實收到了，拒絕
+	 * ACK 只會讓綠界無止盡重送），而是留下明確的證據與一筆 error log，讓
+	 * 業主查得到「為什麼客人抱怨沒有分期」。
+	 *
+	 * 🔴 日後若加上「我們自己按期數加費」，這條檢查會從稽核升級為對帳關鍵：
+	 * 落回一次付清代表消費者被多收了手續費卻沒拿到分期。
+	 *
+	 * @param array<string,string> $params
+	 * @return array{fields:array<string,string>,program_fields:array<string,string>,installment_fallback:bool}
+	 */
+	private function paid_callback_evidence( array $params, string $paid_method ): array {
+		$program_fields = [];
+		foreach ( [ 'stage', 'stast', 'staed', 'red_dan', 'red_de_amt', 'red_ok_amt', 'red_yet', 'eci' ] as $program_key ) {
+			if ( array_key_exists( $program_key, $params ) ) {
+				$program_fields[ 'ecpay_' . $program_key ] = sanitize_text_field( (string) $params[ $program_key ] );
+			}
+		}
+		$program_fields['ecpay_payment_type'] = sanitize_text_field( (string) ( $params['PaymentType'] ?? '' ) );
+
+		$installment_fallback = false;
+		if ( 'ys_ec_ecpay_credit_installment' === $paid_method && array_key_exists( 'stage', $params ) ) {
+			$reported_stage = (int) $program_fields['ecpay_stage'];
+			if ( $reported_stage < 2 ) {
+				$program_fields['ecpay_installment_fallback'] = '1';
+				$installment_fallback = true;
+			}
+		}
+
+		$gwsr = sanitize_text_field( (string) ( $params['gwsr'] ?? '' ) );
+		$callback_fields = $program_fields;
+		if ( '' !== $gwsr ) {
+			$callback_fields['gwsr'] = $gwsr;
+		}
+
+		return [
+			'fields'               => $callback_fields,
+			'program_fields'       => $program_fields,
+			'installment_fallback' => $installment_fallback,
+		];
+	}
+
+	/**
+	 * 晚到的成功付款（屬於已歸檔付款嘗試，或綁不上目前付款嘗試的成功方向）交 EcpayLatePaidNotify。
+	 *
+	 * 結果可以 ACK 才回 1|OK；查單不明或未付款回 0|Verification Pending，其他回 0|Persist Failed（都是 HTTP 500，
+	 * 綠界會重送）。交給核心 mark_paid 的付款明細 DTO 與證據欄位和一般成功通知同一份（detail_from_payload()、
+	 * paid_callback_evidence()）。
+	 *
+	 * @param array<string,mixed>  $detail_now
+	 * @param array<string,string> $params
+	 */
+	private function settle_late_paid( object $order, array $detail_now, array $params, string $merchant_id, string $environment, bool $archived ): void {
+		$evidence = null;
+		$outcome  = EcpayLatePaidNotify::settle(
+			$order,
+			$detail_now,
+			$params,
+			$merchant_id,
+			$environment,
+			$archived,
+			function ( string $gateway_id ) use ( $params, &$evidence ): array {
+				$evidence = $this->paid_callback_evidence( $params, $gateway_id );
+				return [ $this->detail_from_payload( $params, $gateway_id ), $evidence['fields'] ];
+			}
+		);
+		if ( ! EcpayLatePaidNotify::may_ack( $outcome ) ) {
+			$this->respond_text( EcpayLatePaidNotify::OUTCOME_UNVERIFIED === $outcome ? '0|Verification Pending' : '0|Persist Failed', 500 );
+			return;
+		}
+		if ( EcpayLatePaidNotify::OUTCOME_ECPG_ORDER === $outcome ) {
+			YSLogger::warning( 'ecpay', '一般綠界付款通知對到站內付訂單；已 ACK 且零寫入，交給站內付回呼與查單處理', [
+				'order_id' => (int) $order->id,
+			] );
+		}
+		if ( EcpayLatePaidNotify::OUTCOME_PAID === $outcome && is_array( $evidence ) && $evidence['installment_fallback'] ) {
+			YSLogger::error( 'ecpay', '分期交易被綠界改以一次付清成立（廠商可能未開通該期數）', [
+				'order_id'          => (int) $order->id,
+				'merchant_trade_no' => sanitize_text_field( (string) ( $params['MerchantTradeNo'] ?? '' ) ),
+				'reported_stage'    => (int) ( $evidence['program_fields']['ecpay_stage'] ?? 0 ),
+			] );
+		}
+		$this->respond_text( '1|OK' );
+	}
+
 	public function payment_info( \WP_REST_Request $request ): void {
 		$params = $this->params( $request );
 		$verified_identity = null;
-		if ( ! $this->verify_payment_payload( $params, $verified_identity ) || ! is_array( $verified_identity ) ) {
+		$failure = null;
+		if ( ! $this->verify_payment_payload( $params, $verified_identity, $failure ) || ! is_array( $verified_identity ) ) {
+			$limited = InboundVerification::rejection( $request, self::INFO_CONTEXT, self::NOTIFY_RATE, $failure );
+			if ( null !== $limited ) {
+				$this->respond_text( '0|Unable to verify request', InboundVerification::error_status( $limited ) );
+				return;
+			}
 			$this->respond_text( '0|Invalid CheckMacValue', 400 );
+			return;
 		}
 
 		$order = $this->find_order_by_merchant_trade_no( (string) ( $params['MerchantTradeNo'] ?? '' ) );
@@ -285,8 +399,7 @@ final class EcpayPaymentController {
 		if ( null === $detail_now ) {
 			$this->respond_text( '0|Persist Failed', 500 );
 		}
-		$received_raw    = (string) ( $params['TradeAmt'] ?? '' );
-		$received_amount = 1 === preg_match( '/^[1-9][0-9]*$/D', $received_raw ) ? (int) $received_raw : 0;
+		$received_amount   = EcpayAmount::from_wire( $params['TradeAmt'] ?? null ) ?? 0;
 		$merchant_trade_no = (string) ( $params['MerchantTradeNo'] ?? '' );
 		$merchant_id       = (string) $verified_identity['merchant_id'];
 		$environment       = (string) $verified_identity['environment'];
@@ -310,8 +423,7 @@ final class EcpayPaymentController {
 		$charged = $detail_now['ecpay_charged_amount'] ?? null;
 		if ( $received_amount <= 0
 			|| ( array_key_exists( 'ecpay_charged_amount', $detail_now )
-				&& ( ! ( is_int( $charged ) || ( is_string( $charged ) && 1 === preg_match( '/^[1-9][0-9]*$/D', $charged ) ) )
-					|| (int) $charged !== $received_amount ) ) ) {
+				&& EcpayAmount::from_wire( $charged ) !== $received_amount ) ) {
 			$this->respond_text( '0|Amount Mismatch', 400 );
 		}
 		$claim = EcpayPaymentAttempt::callback_claim(
@@ -326,17 +438,29 @@ final class EcpayPaymentController {
 		if ( null === $claim ) {
 			$this->respond_text( '1|OK' );
 		}
+		// v0.5.14：與 notify() 相同的窄閘。站內付訂單只由它自己的回呼與查單決定狀態，一般取號通知零寫入、ACK、記 warning。
+		if ( EcpgOrderContext::GATEWAY_ID === (string) ( $claim['gateway_id'] ?? '' ) ) {
+			YSLogger::warning( 'ecpay', '一般綠界取號通知對到站內付訂單；已 ACK 且零寫入，交給站內付回呼與查單處理', [
+				'order_id' => (int) $order->id,
+			] );
+			$this->respond_text( '1|OK' );
+		}
 
 		$rtn_code = (string) ( $params['RtnCode'] ?? '' );
 		if ( in_array( $rtn_code, [ '2', '10100073' ], true ) ) {
-			$transition = YSPaymentLifecycleService::mark_pending_offline(
+			$raw_payment_type = sanitize_text_field( (string) ( $params['PaymentType'] ?? '' ) );
+			$transition       = YSPaymentLifecycleService::mark_pending_offline(
 				(int) $order->id,
 				$this->detail_from_payload( $params, (string) ( $claim['gateway_id'] ?? '' ) ),
 				'webhook_ecpay_payment_info',
 				EcpayPaymentAttempt::callback_guard( $claim ),
 				EcpayPaymentAttempt::callback_lifecycle_options(
 					$claim,
-					EcpayPaymentAttempt::callback_detail_patch( $claim )
+					// payment_type 交給核心的是核心代碼（core_payment_type()），綠界原值在同一次寫入另存，和付款成功路徑一樣。
+					EcpayPaymentAttempt::callback_detail_patch(
+						$claim,
+						'' !== $raw_payment_type ? [ 'ecpay_payment_type' => $raw_payment_type ] : []
+					)
 				)
 			);
 
@@ -366,9 +490,17 @@ final class EcpayPaymentController {
 
 	public function return_page( \WP_REST_Request $request ): void {
 		$params = $this->params( $request, true );
-		$order  = $this->verify_payment_payload( $params )
-			? $this->find_order_by_merchant_trade_no( (string) ( $params['MerchantTradeNo'] ?? '' ), false )
-			: null;
+		$verified_identity = null;
+		$failure = null;
+		$verified = $this->verify_payment_payload( $params, $verified_identity, $failure );
+		if ( ! $verified ) {
+			$limited = InboundVerification::rejection( $request, self::RETURN_CONTEXT, self::RETURN_RATE, $failure );
+			if ( null !== $limited ) {
+				$this->respond_text( '這個頁面沒有讀到綠界的付款結果。請不要重複付款，請到訂單頁查看這筆訂單的付款狀態。', InboundVerification::error_status( $limited ) );
+				return;
+			}
+		}
+		$order = $verified ? $this->find_order_by_merchant_trade_no( (string) ( $params['MerchantTradeNo'] ?? '' ), false ) : null;
 
 		if ( $order ) {
 			// The signed browser callback is the point at which this session earns
@@ -410,30 +542,38 @@ final class EcpayPaymentController {
 	/**
 	 * @param array<string,string> $params
 	 */
-	private function verify_payment_payload( array $params, ?array &$verified_identity = null ): bool {
+	private function verify_payment_payload( array $params, ?array &$verified_identity = null, ?string &$failure = null ): bool {
 		$verified_identity = null;
-		// 🔴 R14 reader lease：驗章讀的也是當下憑證——設定 commit 期間讀到的
+		$failure = null;
+		if ( '' === ( $params['MerchantID'] ?? '' ) || '' === ( $params['CheckMacValue'] ?? '' ) ) {
+			return false;
+		}
+		// 🔴 reader lease：驗章讀的也是當下憑證——設定 commit 期間讀到的
 		// 可能是半套用 tuple，據以判「驗章失敗」會誤拒真回呼。拿不到 lease＝
 		// 回 false → 呼叫端回 0|Invalid（非 2xx），綠界會重送 notify；
 		// return/payment_info 則顯示暫時失敗頁——都不遺失。
 		$lease = ProviderMaintenanceLock::reader_lease();
 		if ( null === $lease ) {
+			$failure = 'credentials_lease';
 			return false;
 		}
 
 		$credentials = Settings::payment_credentials();
 		if ( '' === $credentials['merchant_id']
 			|| '' === $credentials['hash_key']
-			|| '' === $credentials['hash_iv']
-			|| (string) ( $params['MerchantID'] ?? '' ) !== $credentials['merchant_id'] ) {
+			|| '' === $credentials['hash_iv'] ) {
+			$failure = 'credentials_missing';
 			return false;
 		}
 
 		if ( ! ProviderMaintenanceLock::reader_fence( $lease->token ) ) {
+			$failure = 'credentials_fence';
 			return false;
 		}
 
-		if ( ! CheckMacValue::verify( $params, $credentials['hash_key'], $credentials['hash_iv'], 'sha256' ) ) {
+		if ( (string) $params['MerchantID'] !== $credentials['merchant_id']
+			|| ! CheckMacValue::verify( $params, $credentials['hash_key'], $credentials['hash_iv'], 'sha256' ) ) {
+			$failure = InboundVerification::INVALID;
 			return false;
 		}
 		$verified_identity = [
@@ -448,7 +588,7 @@ final class EcpayPaymentController {
 	 */
 	private function detail_from_payload( array $params, string $gateway_id = '' ): YSPaymentDetailDTO {
 		$detail = [
-			'payment_type'     => sanitize_text_field( (string) ( $params['PaymentType'] ?? '' ) ),
+			'payment_type'     => self::core_payment_type( sanitize_text_field( (string) ( $params['PaymentType'] ?? '' ) ) ),
 			'trade_status'     => sanitize_text_field( (string) ( $params['RtnCode'] ?? '' ) ),
 			'trade_no'         => sanitize_text_field( (string) ( $params['TradeNo'] ?? '' ) ),
 			'gateway_trade_no' => sanitize_text_field( (string) ( $params['TradeNo'] ?? '' ) ),
@@ -461,6 +601,9 @@ final class EcpayPaymentController {
 			'card_6no'         => sanitize_text_field( (string) ( $params['card6no'] ?? $params['Card6No'] ?? '' ) ),
 			'auth_code'        => sanitize_text_field( (string) ( $params['auth_code'] ?? $params['AuthCode'] ?? '' ) ),
 		];
+		if ( '1' === (string) ( $params['RtnCode'] ?? '' ) ) {
+			$detail['paid_amount'] = (float) ( EcpayAmount::from_wire( $params['TradeAmt'] ?? null ) ?? 0 );
+		}
 		$pay_no = $this->offline_pay_no( $params, $gateway_id );
 		if ( '' !== $pay_no ) {
 			// BankCode is routing metadata, never the customer's payment reference.
@@ -470,6 +613,22 @@ final class EcpayPaymentController {
 		}
 
 		return YSPaymentDetailDTO::from_legacy_array( $detail, '' );
+	}
+
+	/**
+	 * 交給核心的 payment_type：ATM 與超商代碼換成核心的付款方式代碼（YSPaymentType 的 atm、cvs_code），核心訂單備註
+	 * 「取號成功／付款成功 — 方式」才查得到名稱（綠界原值例如 ATM_LAND 會顯示「未知」）。綠界原值另存在 ecpay_payment_type。
+	 * 其他方式照綠界原值：信用卡的退款前檢查拿它和查單的 PaymentType 比對；條碼、WebATM、TWQR 核心沒有對應的代碼。
+	 */
+	private static function core_payment_type( string $payment_type ): string {
+		$normalized = strtoupper( trim( $payment_type ) );
+		if ( 1 === preg_match( '/^ATM(?:_|$)/D', $normalized ) ) {
+			return 'atm';
+		}
+		if ( 1 === preg_match( '/^CVS(?:_|$)/D', $normalized ) ) {
+			return 'cvs_code';
+		}
+		return $payment_type;
 	}
 
 	/** @param array<string,string> $params */
@@ -582,6 +741,27 @@ final class EcpayPaymentController {
 		], true ) ) {
 			$this->respond_text( '0|Persist Failed', 500 );
 			return $result;
+		}
+		if ( EcpayPaymentAttempt::ACTION_SUCCESS === $action ) {
+			$detail = OrderPaymentDetail::read( (int) $order->id );
+			if ( null === $detail ) {
+				$this->respond_text( '0|Persist Failed', 500 );
+				return $result;
+			}
+			$claim = EcpayPaymentAttempt::historical_paid_notice_claim( $order, $detail, $params, $merchant_id, $environment );
+			if ( null === $claim && EcpayPaymentAttempt::LATE_CALLBACK_PERSISTED === $result ) {
+				$this->respond_text( '0|Persist Failed', 500 );
+				return $result;
+			}
+			if ( null !== $claim ) {
+				// 延遲帳本收下、已證明的成功款照外掛的語意留記號或記錄與
+				// 訂單備註（EcpayLatePaidNotify::record_historical_paid()）；寫好就 ACK，沒寫好才 500。
+				$historical = EcpayLatePaidNotify::record_historical_paid( $order, $params, (string) $claim['trade_no'], (int) $claim['amount'] );
+				if ( ! EcpayLatePaidNotify::may_ack( $historical ) ) {
+					$this->respond_text( '0|Persist Failed', 500 );
+					return $result;
+				}
+			}
 		}
 
 		YSLogger::warning( 'ecpay', EcpayPaymentAttempt::LATE_CALLBACK_PERSISTED === $result

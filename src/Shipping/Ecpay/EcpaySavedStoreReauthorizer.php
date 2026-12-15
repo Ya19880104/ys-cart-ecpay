@@ -33,7 +33,7 @@ final class EcpaySavedStoreReauthorizer {
 		}
 		$owner_user_id = $owner_user_id ?? $actor_user_id;
 		if ( $owner_user_id <= 0 ) {
-			return self::failure( 'saved_store_not_found', '找不到可用的收件地址。', 404 );
+			return self::failure( 'saved_store_not_found', '沒有讀到會員已儲存的收件地址，這次沒有帶入門市。請重新選擇門市。', 404 );
 		}
 
 		// 🔴 形狀在**認證之後、任何資料庫讀取之前**驗完。
@@ -49,7 +49,7 @@ final class EcpaySavedStoreReauthorizer {
 		// 純量，缺一不可。
 		foreach ( [ 'address_id', 'shipping_id', 'payment_method', 'cart_scope' ] as $field ) {
 			if ( array_key_exists( $field, $params ) && ! is_scalar( $params[ $field ] ) ) {
-				return self::failure( 'invalid_saved_store_request', '已儲存門市的重新授權資料格式錯誤。', 400 );
+				return self::failure( 'invalid_saved_store_request', '已儲存門市的資料不完整或格式不對，這次沒有帶入。請重新整理頁面後再選一次，或重新選擇門市。', 400 );
 			}
 		}
 
@@ -67,13 +67,13 @@ final class EcpaySavedStoreReauthorizer {
 		}
 
 		if ( ! class_exists( YSCustomer::class ) || ! method_exists( YSCustomer::class, 'find_by_user_id' ) ) {
-			return self::failure( 'saved_store_not_found', '找不到可用的收件地址。', 404 );
+			return self::failure( 'saved_store_not_found', '沒有讀到會員已儲存的收件地址，這次沒有帶入門市。請重新選擇門市。', 404 );
 		}
 
 		$customer    = YSCustomer::find_by_user_id( $owner_user_id );
 		$customer_id = is_object( $customer ) ? (int) ( $customer->id ?? 0 ) : 0;
 		if ( $customer_id <= 0 ) {
-			return self::failure( 'saved_store_not_found', '找不到可用的收件地址。', 404 );
+			return self::failure( 'saved_store_not_found', '沒有讀到會員已儲存的收件地址，這次沒有帶入門市。請重新選擇門市。', 404 );
 		}
 
 		$address_id    = absint( $params['address_id'] ?? 0 );
@@ -82,7 +82,7 @@ final class EcpaySavedStoreReauthorizer {
 		$descriptor   = EcpayShippingCatalog::get( $shipping_id );
 
 		if ( $address_id <= 0 || '' === $shipping_id || '' === $payment ) {
-			return self::failure( 'invalid_saved_store_request', '缺少已儲存門市的重新授權資料。', 400 );
+			return self::failure( 'invalid_saved_store_request', '已儲存門市的資料不完整或格式不對，這次沒有帶入。請重新整理頁面後再選一次，或重新選擇門市。', 400 );
 		}
 
 		if ( null === $descriptor
@@ -99,12 +99,12 @@ final class EcpaySavedStoreReauthorizer {
 		}
 
 		if ( EcpayStoreSelector::COD_GATEWAY_ID === $payment && empty( $descriptor['cod_capable'] ) ) {
-			return self::failure( 'saved_store_cod_unavailable', '這個取貨方式不支援貨到付款。', 409 );
+			return self::failure( 'saved_store_cod_unavailable', '這個取貨方式不支援貨到付款，這次沒有帶入門市。請改用其他付款方式，或改選其他物流方式。', 409 );
 		}
 
 		$row = self::owned_address( $address_id, $customer_id );
 		if ( null === $row ) {
-			return self::failure( 'saved_store_not_found', '找不到已儲存的取貨門市。', 404 );
+			return self::failure( 'saved_store_not_found', '找不到這筆已儲存的取貨門市，這次沒有帶入。請重新選擇門市。', 404 );
 		}
 
 		$row_provider = trim( (string) ( $row['shipping_provider'] ?? '' ) );
@@ -126,12 +126,12 @@ final class EcpaySavedStoreReauthorizer {
 		if ( '' === trim( (string) ( $canonical['name'] ?? '' ) )
 			|| '' === trim( (string) ( $canonical['address'] ?? '' ) ) ) {
 			EcpayStoreDirectory::schedule_refresh_soon();
-			return self::failure( 'saved_store_unavailable', '目前無法驗證這間門市，請稍後再試或重新選店。', 409 );
+			return self::failure( 'saved_store_unavailable', '本站的門市資料裡沒有這間門市，這次沒有帶入。請重新選擇門市。', 409 );
 		}
 
 		$principal = EcpayStoreSelector::current_principal( $cart_scope );
 		if ( '' === $principal || 'u:' . $actor_user_id !== $principal ) {
-			return self::failure( 'authentication_required', '無法確認已儲存門市的擁有者。', 401 );
+			return self::failure( 'authentication_required', '目前的登入狀態和已儲存門市的會員不相符，這次沒有帶入門市。請重新登入後再選一次。', 401 );
 		}
 
 		$token = EcpayStoreSelector::issue_canonical_saved_selection(
@@ -146,7 +146,7 @@ final class EcpaySavedStoreReauthorizer {
 			$subscription_id
 		);
 		if ( '' === $token ) {
-			return self::failure( 'saved_store_token_unavailable', '目前無法建立門市授權，請稍後再試。', 503 );
+			return self::failure( 'saved_store_token_unavailable', '門市選擇沒有存成功，這次沒有帶入門市。請重新整理頁面後再選一次，或重新選擇門市。', 503 );
 		}
 
 		$collection = EcpayStoreSelector::COD_GATEWAY_ID === $payment ? 'Y' : 'N';

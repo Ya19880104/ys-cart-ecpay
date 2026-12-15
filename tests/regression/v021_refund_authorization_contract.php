@@ -202,6 +202,7 @@ namespace {
     require_once $core . 'YSPaymentDetailResult.php';
     require_once $core . 'YSPaymentDetailStore.php';
     require_once $core . 'YSPaymentDispatch.php';
+    require_once $core . 'YSRefundFreezeNotice.php';
     require_once dirname(__DIR__, 2) . '/src/Support/DetailWriteOutcome.php';
     require_once dirname(__DIR__, 2) . '/src/Support/OrderPaymentDetail.php';
     require_once dirname(__DIR__, 2) . '/src/Support/ScalarColumnWriter.php';
@@ -211,6 +212,7 @@ namespace {
     require_once dirname(__DIR__, 2) . '/src/Payment/EcpayCreditGateway.php';
 
     use YangSheep\Ecommerce\Models\YSOrder;
+    use YangSheep\Ecommerce\Services\Payment\YSRefundFreezeNotice;
     use YangSheep\YSCartEcpay\Payment\EcpayCreditGateway;
     use YangSheep\YSCartEcpay\Payment\EcpayPaymentClient;
     use YangSheep\YSCartEcpay\Support\Settings;
@@ -416,7 +418,9 @@ namespace {
     $logistics  = str_replace( "\r\n", "\n", (string) file_get_contents( dirname( __DIR__, 2 ) . '/src/Api/EcpayLogisticsController.php' ) );
 
     // AIO/base now bind scalars with payment_detail in the attempt/lifecycle CAS.
-    // Logistics still uses ScalarColumnWriter for its separate shipping scalars.
+    // Logistics receipts use the same central CAS; separate scalars use exact
+    // binary/NULL preimages and verified readback. Inspect the actual methods
+    // reached by notify, so a decoy function cannot satisfy the contract.
     // Inspect executable tokens so historical comments cannot satisfy the path
     // assertions, and reject direct writes even when they are not inside an if.
     $code = static function ( string $source ): string {
@@ -436,6 +440,119 @@ namespace {
     $controller_code = $code( $controller );
     $base_code = $code( $base );
     $logistics_code = $code( $logistics );
+    $receipt_source = (string) file_get_contents( dirname( __DIR__, 2 ) . '/src/Support/LogisticsNotifyReceipt.php' );
+    $receipt_code = $code( $receipt_source );
+    $methods = static function ( string $source, string $class_name ) use ( $code ): array {
+        $tokens = token_get_all( $source );
+        $class_start = null;
+        foreach ( $tokens as $index => $token ) {
+            if ( ! is_array( $token ) || T_CLASS !== $token[0] ) {
+                continue;
+            }
+            for ( $next = $index + 1; isset( $tokens[ $next ] ); ++$next ) {
+                $candidate = $tokens[ $next ];
+                if ( is_array( $candidate ) && in_array( $candidate[0], [ T_WHITESPACE, T_COMMENT, T_DOC_COMMENT ], true ) ) {
+                    continue;
+                }
+                if ( is_array( $candidate ) && T_STRING === $candidate[0] && $class_name === $candidate[1] ) {
+                    $class_start = $next;
+                }
+                break;
+            }
+            if ( null !== $class_start ) {
+                break;
+            }
+        }
+        if ( null === $class_start ) {
+            return [];
+        }
+        $opens = static fn( mixed $token ): bool => '{' === $token
+            || ( is_array( $token ) && in_array( $token[0], [ T_CURLY_OPEN, T_DOLLAR_OPEN_CURLY_BRACES ], true ) );
+        $result = [];
+        $depth = 0;
+        for ( $index = $class_start + 1; isset( $tokens[ $index ] ); ++$index ) {
+            $token = $tokens[ $index ];
+            if ( $opens( $token ) ) {
+                ++$depth;
+                continue;
+            }
+            if ( '}' === $token ) {
+                if ( 0 === --$depth ) {
+                    break;
+                }
+                continue;
+            }
+            if ( 1 !== $depth || ! is_array( $token ) || T_FUNCTION !== $token[0] ) {
+                continue;
+            }
+            $name = null;
+            for ( $next = $index + 1; isset( $tokens[ $next ] ) && '(' !== $tokens[ $next ]; ++$next ) {
+                if ( is_array( $tokens[ $next ] ) && T_STRING === $tokens[ $next ][0] ) {
+                    $name = $tokens[ $next ][1];
+                }
+            }
+            for ( ; isset( $tokens[ $next ] ) && '{' !== $tokens[ $next ] && ';' !== $tokens[ $next ]; ++$next ) {}
+            if ( null === $name || ! isset( $tokens[ $next ] ) || '{' !== $tokens[ $next ] ) {
+                continue;
+            }
+            $body = '';
+            $body_depth = 1;
+            for ( ++$next; isset( $tokens[ $next ] ); ++$next ) {
+                $part = $tokens[ $next ];
+                if ( $opens( $part ) ) {
+                    ++$body_depth;
+                } elseif ( '}' === $part && 0 === --$body_depth ) {
+                    break;
+                }
+                $body .= is_array( $part ) ? $part[1] : $part;
+            }
+            if ( 0 !== $body_depth || isset( $result[ $name ] ) ) {
+                return [];
+            }
+            $result[ $name ] = $code( '<?php ' . $body );
+            $index = $next;
+        }
+        return $result;
+    };
+    $logistics_methods = $methods( $logistics, 'EcpayLogisticsController' );
+    $receipt_methods = $methods( $receipt_source, 'LogisticsNotifyReceipt' );
+    $notify_code = $logistics_methods['notify'] ?? '';
+    $shipping_code = $logistics_methods['update_order_shipping'] ?? '';
+    $exact_code = $logistics_methods['write_exact_projection'] ?? '';
+    $receipt_write = $receipt_methods['write'] ?? '';
+    $query_at = strpos( $exact_code, '$affected=$wpdb->query(' );
+    $readback_at = false === $query_at ? false : strpos( $exact_code, '$persisted=$wpdb->get_row(', $query_at );
+    $verify_at = false === $readback_at ? false : strpos( $exact_code, 'foreach(array_merge($expected,$update)as$column=>$value)', $readback_at );
+    $compare_at = false === $verify_at ? false : strpos( $exact_code, '!$this->same_raw_value($persisted->{$column},$value)', $verify_at );
+    $failure_at = false === $compare_at ? false : strpos( $exact_code, 'returnfalse;', $compare_at );
+    $success_at = strpos( $exact_code, 'returntrue;' );
+    $receipt_routes = true;
+    foreach ( [ 'admit', 'project', 'finish' ] as $method_name ) {
+        $receipt_routes = $receipt_routes
+            && str_contains( $receipt_methods[ $method_name ] ?? '', 'returnself::write(' )
+            && str_contains( $shipping_code, 'LogisticsNotifyReceipt::' . $method_name . '(' );
+    }
+    $logistics_durable = $receipt_routes
+        && str_contains( $notify_code, 'if(!$this->update_order_shipping(' )
+        && str_contains( $receipt_write, '$result=OrderPaymentDetail::mutate($order_id,$mutator);' )
+        && str_contains( $receipt_write, '$decision=$result->get_decision();' )
+        && str_contains( $receipt_write, "return\$result->is_persisted()&&is_array(\$decision)?\$decision:['status'=>'error'];" )
+        && str_contains( $receipt_methods['is_terminal'] ?? '', 'returnin_array($phase,self::TERMINAL,true);' )
+        && preg_match( '/privateconstTERMINAL=(\[[^;]*\]);/', $receipt_code, $terminal_match )
+        && ! str_contains( $terminal_match[1], "'error'" )
+        && str_contains( $shipping_code, '$this->write_order_tracking(' )
+        && str_contains( $shipping_code, '$this->sync_label(' )
+        && str_contains( $logistics_methods['write_order_tracking'] ?? '', '$this->write_exact_projection(' )
+        && str_contains( $logistics_methods['sync_label'] ?? '', 'return$this->write_exact_projection(' )
+        && str_contains( $exact_code, ' IS NULL' ) && str_contains( $exact_code, 'null===$value' )
+        && str_contains( $exact_code, 'AS BINARY) = CAST(%s AS BINARY)' )
+        && str_contains( $exact_code, 'false===$affected||$affected<0||$affected>1||' )
+        && false !== $query_at && false !== $readback_at && false !== $verify_at
+        && false !== $compare_at && false !== $failure_at && false !== $success_at
+        && $query_at < $readback_at && $readback_at < $verify_at && $verify_at < $compare_at
+        && $compare_at < $failure_at && $failure_at < $success_at
+        && 1 === substr_count( $exact_code, 'returntrue;' )
+        && ! str_contains( $receipt_code, '$wpdb->query(' ) && ! str_contains( $receipt_code, '$wpdb->update(' );
     $attempt_code = $code( (string) file_get_contents( dirname( __DIR__, 2 ) . '/src/Payment/EcpayPaymentAttempt.php' ) );
     $detail_code = $code( (string) file_get_contents( dirname( __DIR__, 2 ) . '/src/Support/OrderPaymentDetail.php' ) );
     $lifecycle_code = $code( (string) file_get_contents( $core_root . '/src/Services/Payment/YSPaymentLifecycleService.php' ) );
@@ -443,7 +560,7 @@ namespace {
     $bind_end = false === $bind_start ? false : strpos( $attempt_code, 'publicstaticfunctioncallback_claim(', $bind_start );
     $bind_code = false === $bind_start || false === $bind_end ? '' : substr( $attempt_code, $bind_start, $bind_end - $bind_start );
     $direct_writes = false;
-    foreach ( [ $controller_code, $base_code, $logistics_code, $attempt_code, $detail_code ] as $writer_code ) {
+    foreach ( [ $controller_code, $base_code, $logistics_code, $receipt_code, $attempt_code, $detail_code ] as $writer_code ) {
         $direct_writes = $direct_writes || str_contains( $writer_code, 'YSOrder::update(' );
     }
     $assert(
@@ -460,11 +577,9 @@ namespace {
         && str_contains( $bind_code, "['gateway_id'=>\$gateway_id,'payment_method'=>\$gateway_id]" )
         && str_contains( $detail_code, 'YSPaymentDetailStore::mutate(' )
         && str_contains( $detail_code, 'DetailWriteOutcome::from_core($result)' )
-        && str_contains( $logistics_code, 'OrderPaymentDetail::mutate(' )
-        && str_contains( $logistics_code, 'if(!$mutated->is_persisted())' )
-        && str_contains( $logistics_code, 'ScalarColumnWriter::is_persisted(' )
+        && $logistics_durable
         && ! $direct_writes,
-        '(d2) AIO／base 經現行 attempt／lifecycle CAS 與 OrderPaymentDetail；物流保留 typed scalar write，無直接 YSOrder::update'
+        '(d2) AIO／base 保留中央 CAS；物流 Receipt typed CAS 與 binary／NULL readback，無直接 YSOrder::update'
     );
 
     $writer_src = str_replace( "\r\n", "\n", (string) file_get_contents( dirname( __DIR__, 2 ) . '/src/Support/ScalarColumnWriter.php' ) );
@@ -705,8 +820,9 @@ namespace {
         'indeterminate' === ( $r['outcome'] ?? '' )
         && 1 === count( $ind )
         && 'indeterminate' === ( $ind[0]['transport'] ?? '' )
-        && 'timeout' === ( $ind[0]['rtn_msg'] ?? '' ),
-        '(i3) 🔴 傳輸中斷記為 transport=indeterminate（與 rejected 分開）'
+        && '' === ( $ind[0]['rtn_msg'] ?? null )
+        && 'timeout' === ( $ind[0]['note'] ?? null ),
+        '(i3) [修前紅] 🔴 傳輸中斷記為 transport=indeterminate（與 rejected 分開）；沒有綠界回覆，rtn_msg 留空、本站的說明放 note'
     );
 
     $seed();
@@ -720,8 +836,42 @@ namespace {
         'rejected_terminal' === ( $r['outcome'] ?? '' )
         && 1 === count( $rej )
         && 'rejected' === ( $rej[0]['transport'] ?? '' )
-        && '10200047' === ( $rej[0]['rtn_code'] ?? '' ),
-        '(i4) 🔴 明確拒絕記為 transport=rejected，並保存 RtnCode'
+        && '10200047' === ( $rej[0]['rtn_code'] ?? '' )
+        && '' === ( $rej[0]['rtn_msg'] ?? null )
+        && '拒絕' === ( $rej[0]['note'] ?? null ),
+        '(i4) [修前紅] 🔴 明確拒絕記為 transport=rejected，並保存 RtnCode；綠界沒有附 RtnMsg 時 rtn_msg 留空'
+    );
+
+    // (i5) 綠界有附 RtnMsg → rtn_msg 是綠界原文；本站另外寫的說明放 note。
+    $seed();
+    EcpayPaymentClient::$do_action_results = [
+        [ 'success' => false, 'indeterminate' => true, 'data' => [ 'RtnMsg' => '系統忙碌' ], 'message' => '綠界的回覆裡沒有結果代碼。' ],
+    ];
+    $r   = $refund();
+    $ops = is_array( $ledger()['operations'] ?? null ) ? $ledger()['operations'] : [];
+    $ind = $by_result( $ops, 'result' );
+    $assert(
+        1 === count( $ind )
+        && '系統忙碌' === ( $ind[0]['rtn_msg'] ?? null )
+        && '綠界的回覆裡沒有結果代碼。' === ( $ind[0]['note'] ?? null ),
+        '(i5) [修前紅] 綠界有附 RtnMsg → rtn_msg 是綠界原文，本站的說明放 note'
+    );
+
+    // (i6) 多步退款部分完成：帳本的 rtn_msg 同一個規則。
+    $seed();
+    EcpayPaymentClient::$close = [ 'state' => 'to_close', 'message' => '' ];
+    EcpayPaymentClient::$do_action_results = [
+        [ 'success' => true, 'indeterminate' => false, 'data' => [ 'TradeNo' => 'TN-1' ], 'message' => '' ],
+        [ 'success' => false, 'indeterminate' => false, 'data' => [ 'RtnCode' => '10200047' ], 'message' => '綠界沒有附上原因。' ],
+    ];
+    $r     = $refund();
+    $entry = $ledger();
+    $assert(
+        'indeterminate' === ( $r['outcome'] ?? '' )
+        && 'N' === ( $entry['failed_step'] ?? '' )
+        && '' === ( $entry['rtn_msg'] ?? null )
+        && '部分完成：E 成功、N 失敗（綠界沒有附上原因。）' === ( $entry['note'] ?? null ),
+        '(i6) [修前紅] 部分完成而綠界沒有附原因 → 帳本的 rtn_msg 留空'
     );
 
     // ══ #2F：post-send 失敗一律 append orphan fact ═══════════════════════
@@ -855,6 +1005,210 @@ namespace {
     $assert(
         ! empty( $r['success'] ),
         '(l3) canonical 整數字串 "1000" 仍可解讀（不是一律否決）'
+    );
+
+    // ══ 退款凍結的說明要附上可以直接執行的指令 ═══════════════════════════
+    //
+    // 訂單頁沒有按鈕能核對綠界的退款結果，只能請主機管理者執行 YS CART 的指令。所以每一種凍結都要寫出完整指令：
+    // 訂單 ID、請求編號，以及核對之後要記成哪一種結果。
+    // 每個參數都用單引號包住，貼進終端機時不會被當成別的指令或參數。
+    $command = static fn ( string $request_id, string $mark ): string =>
+        "wp ys-cart refund-finalization resolve --order='7' --request='{$request_id}' --mark='{$mark}'";
+    $instruction = static fn ( string $request_id ): string => '綠界後台已經完成這筆退款（或取消授權）時，請主機管理者執行 '
+        . $command( $request_id, 'paid' ) . '；沒有完成時，把指令裡的 paid 改成 aborted 再執行。';
+    // 先前標為完成但內容不完整：本外掛這筆記成完成，記成 aborted 時同步會判成兩邊衝突，所以只附記成已退款的指令。
+    $done_instruction = static fn ( string $request_id ): string => '綠界後台已經完成這筆退款（或取消授權）時，請主機管理者執行 '
+        . $command( $request_id, 'paid' ) . "。沒有完成時不能記成 aborted（本站這筆已記成完成），請主機管理者執行 wp ys-ecpay refund-attempts list --order='7' 查看紀錄。";
+    $bad_id = '請求編號格式不對，請主機管理者到綠界後台核對後再處理。';
+    $accepted = [ 'success' => true, 'indeterminate' => false, 'data' => [ 'TradeNo' => 'TN-1' ], 'message' => '' ];
+    $pending  = [ 'status' => 'pending', 'amount' => 1000 ];
+    $frozen   = [
+        '沒有收到退款結果' => [ 'req-1', static function () use ( $seed ): void {
+            $seed();
+            EcpayPaymentClient::$do_action_results = [ [ 'success' => false, 'indeterminate' => true, 'data' => null, 'message' => 'timeout' ] ];
+        } ],
+        '部分完成' => [ 'req-1', static function () use ( $seed, $accepted ): void {
+            $seed();
+            EcpayPaymentClient::$close = [ 'state' => 'to_close', 'message' => '' ];
+            EcpayPaymentClient::$do_action_results = [ $accepted, [ 'success' => false, 'indeterminate' => false, 'data' => [ 'RtnCode' => '2' ], 'message' => '拒絕' ] ];
+        } ],
+        '下一步送出前的紀錄寫不進去' => [ 'req-1', static function () use ( $seed, $accepted ): void {
+            $seed()->fail_write_containing = '"pending_step":"N"';
+            EcpayPaymentClient::$close = [ 'state' => 'to_close', 'message' => '' ];
+            EcpayPaymentClient::$do_action_results = [ $accepted ];
+        } ],
+        '回覆的交易編號不符' => [ 'req-1', static function () use ( $seed ): void {
+            $seed();
+            EcpayPaymentClient::$do_action_results = [ [ 'success' => true, 'indeterminate' => false, 'data' => [ 'TradeNo' => 'OTHER' ], 'message' => '' ] ];
+        } ],
+        '退款結果寫不進去' => [ 'req-1', static function () use ( $seed ): void {
+            $seed()->fail_write_containing = '"status":"done"';
+        } ],
+        '先前標為完成但內容不完整' => [ 'req-1', static function () use ( $seed ): void {
+            $seed( [ '_ys_ecpay_refunds' => [ 'req-1' => [
+                'status' => 'done', 'amount' => 1000, 'charged_amount' => 1000, 'trade_no' => 'TN-1', 'merchant_trade_no' => 'YS7Tabc',
+                'gwsr' => 'GW-1', 'merchant_id' => 'M1', 'environment' => 'live', 'plan' => 'R', 'executed' => '',
+            ] ] ] );
+        } ],
+        '先前那一筆沒有結果' => [ 'other-req', static function () use ( $seed, $pending ): void {
+            $seed( [ '_ys_ecpay_refunds' => [ 'other-req' => $pending ] ] );
+        } ],
+        '同一筆請求沒有結果' => [ 'req-1', static function () use ( $seed, $pending ): void {
+            $seed( [ '_ys_ecpay_refunds' => [ 'req-1' => $pending ] ] );
+        } ],
+    ];
+    // message 只進記錄檔；店家在訂單頁看到的是 frozen_message。YS CART 會去掉標籤、把空白收成一個、最多留 300 字（從後面截掉），
+    // 所以先寫發生什麼、先到綠界後台查什麼，指令放後面，而且整理之後要一字不差，指令才不會被截掉一半。
+    $kept     = static fn ( string $text ): bool => '' !== $text && $text === YSRefundFreezeNotice::sanitize_note( $text );
+    $messages = [];
+    $shown    = [];
+    foreach ( $frozen as $label => [ $request_id, $arrange ] ) {
+        $arrange();
+        $r                  = $refund();
+        $messages[ $label ] = (string) ( $r['message'] ?? '' );
+        $shown[ $label ]    = (string) ( $r['frozen_message'] ?? '' );
+        $next               = '先前標為完成但內容不完整' === $label ? $done_instruction( $request_id ) : $instruction( $request_id );
+        $facts              = (string) strstr( $shown[ $label ], $next, true );
+        $assert(
+            str_contains( $facts, '先到綠界後台查' ) && ! str_contains( $facts, 'wp ys-cart' ) && $kept( $shown[ $label ] ),
+            "(m5:{$label}) [修前紅] 訂單頁看得到事實、先到綠界後台查，完整指令放後面（請求 {$request_id}）"
+        );
+        $assert(
+            'indeterminate' === ( $r['outcome'] ?? '' ) && str_contains( $messages[ $label ], $next ),
+            "(m1:{$label}) [修前紅] 退款凍結的說明附上完整指令（請求 {$request_id}）"
+        );
+        if ( '回覆的交易編號不符' === $label ) {
+            $assert( str_ends_with( (string) ( $ledger()['note'] ?? '' ), $instruction( 'req-1' ) ), '(m2) [修前紅] 帳本的註記附上同一段指令' );
+        }
+    }
+    $assert(
+        str_ends_with( $messages['先前那一筆沒有結果'], '這次的退款要求沒有送到綠界，請主機管理者再執行 ' . $command( 'req-1', 'aborted' ) . '。' ),
+        '(m3) [修前紅] 凍結的是先前那一筆 → 這次沒有送出的請求也附上自己的指令'
+    );
+    $assert(
+        ! str_contains( $messages['同一筆請求沒有結果'], '沒有送到綠界' ) && ! str_contains( $messages['同一筆請求沒有結果'], "--mark='aborted'" ),
+        '(m4) 凍結的就是這一筆 → 不得說它沒有送到綠界，也不得直接附上 aborted 的指令'
+    );
+    $last = static fn ( string $request_id ): string => '再把請求編號換成這次的 ' . $request_id . '、paid 換成 aborted 執行一次。';
+    $assert(
+        str_ends_with( $shown['先前那一筆沒有結果'], $last( 'req-1' ) )
+        && '' !== $shown['同一筆請求沒有結果'] && ! str_contains( $shown['同一筆請求沒有結果'], '再把請求編號' ),
+        '(m6) [修前紅] 訂單頁的說明：凍結的是先前那一筆才附上這次請求的指令'
+    );
+
+    // (m7) 綠界有附上原因 → 照原文附上並註明；步驟寫中文名稱，不寫代碼。
+    $reject_second = static function ( string $reply ) use ( $seed, $accepted, $refund ): string {
+        $seed();
+        EcpayPaymentClient::$close = [ 'state' => 'to_close', 'message' => '' ];
+        EcpayPaymentClient::$do_action_results = [ $accepted, [ 'success' => false, 'indeterminate' => false, 'data' => [ 'RtnCode' => '2', 'RtnMsg' => $reply ], 'message' => $reply ] ];
+        return (string) ( $refund()['frozen_message'] ?? '' );
+    };
+    $partial = $reject_second( '<b>額度不足</b>' );
+    $assert(
+        str_starts_with( $partial, '退款要分兩步，綠界已經接受取消關帳，但取消授權沒有完成。' )
+        && str_contains( $partial, '綠界回覆的內容：「額度不足」。' . $instruction( 'req-1' ) ) && $kept( $partial ),
+        '(m7) [修前紅] 部分完成 → 寫出哪一步完成、哪一步沒有，附上綠界回覆的原文'
+    );
+
+    // (m8) 放不下 300 字時先拿掉綠界的原文，再拿掉指令；不留下被截掉一半的指令。
+    $partial = $reject_second( str_repeat( '字', 200 ) );
+    $assert(
+        ! str_contains( $partial, '綠界回覆的內容' ) && str_ends_with( $partial, $instruction( 'req-1' ) ) && $kept( $partial ),
+        '(m8) [修前紅] 綠界的原文太長 → 不附原文，指令保持完整'
+    );
+    $show_frozen = static function ( string $frozen_id, string $request_id ) use ( $seed, $core_entry, $pending ): array {
+        $seed( [ '_ys_refund_finalization' => [ $request_id => $core_entry() ], '_ys_ecpay_refunds' => [ $frozen_id => $pending ] ] );
+        $r = ( new EcpayCreditGateway() )->process_refund( 4294967295, 1000.0, '', [ 'refund_request_id' => $request_id ] );
+        return [ (string) ( $r['frozen_message'] ?? '' ), (string) ( $r['message'] ?? '' ) ];
+    };
+    $ids = [ '1a2b3c4d-5e6f-4a8b-9c0d-1e2f3a4b5c6d', '9f8e7d6c-5b4a-4928-8706-f5e4d3c2b1a0' ];
+    [ $text ] = $show_frozen( $ids[0], $ids[1] );
+    $assert(
+        str_contains( $text, "--order='4294967295' --request='{$ids[0]}' --mark='paid'" ) && str_ends_with( $text, $last( $ids[1] ) ) && $kept( $text ),
+        '(m9) [修前紅] 10 位數的訂單 ID、兩個 36 字的請求編號 → 兩道指令都完整留著'
+    );
+    [ $text, $log ] = $show_frozen( str_repeat( 'a', 120 ), 'req-1' );
+    $assert(
+        '先前有一筆退款還沒有記下結果，這次沒有送出退款。請先到綠界後台查先前那一筆有沒有退成功。' === $text
+        && str_contains( $log, "--request='" . str_repeat( 'a', 120 ) . "' --mark='paid'" ),
+        '(m10) [修前紅] 請求編號太長、指令放不下 → 訂單頁只寫事實與下一步，記錄檔照舊有完整指令'
+    );
+    $assert(
+        ! str_contains( $messages['先前標為完成但內容不完整'], "--mark='aborted'" )
+        && ! str_contains( $messages['先前標為完成但內容不完整'], '改成 aborted 再執行' )
+        && ! str_contains( $shown['先前標為完成但內容不完整'], '改成 aborted 再執行' ),
+        '(m11) [修前紅] 先前標為完成但內容不完整 → 不附記成 aborted 的做法（同步會判成兩邊衝突），改成查看本外掛的退款紀錄'
+    );
+
+    // (m12～m16) 請求編號可能由呼叫端自己帶。格式不對就不組指令；放進指令的只有核對過的編號，每個參數都用單引號包住。
+    $safe_command = "~wp ys-cart refund-finalization resolve --order='[0-9]+' --request='([A-Za-z0-9][A-Za-z0-9._:-]{0,190})' --mark='(?:paid|aborted)'|wp ys-ecpay refund-attempts list --order='[0-9]+'~";
+    $commands_ok  = static function ( string $text, array $ids ) use ( $safe_command ): bool {
+        preg_match_all( $safe_command, $text, $found );
+        return ! str_contains( (string) preg_replace( $safe_command, '', $text ), 'wp ys-' ) && [] === array_diff( array_filter( $found[1] ), $ids );
+    };
+    $timeout  = [ 'success' => false, 'indeterminate' => true, 'data' => null, 'message' => 'timeout' ];
+    $payloads = [
+        '分號'       => 'req-1; rm -rf ~',
+        '管線'       => 'req-1 | cat /etc/passwd',
+        '且'         => 'req-1 && id',
+        '指令替換'   => '$(id)',
+        '反引號'     => '`id`',
+        '單引號'     => "req-1' --mark='paid",
+        '多塞參數'   => 'req-1 --mark=paid',
+        '換行'       => "req-1\nid",
+        '重導'       => 'req-1>/tmp/x',
+        '開頭是減號' => '-req-1',
+        '中文'       => '請求一',
+        '太長'       => str_repeat( 'a', 192 ),
+    ];
+    foreach ( $payloads as $label => $bad ) {
+        // 這一筆的請求編號格式不對，送出後沒有收到結果。
+        $seed( [ '_ys_refund_finalization' => [ $bad => $core_entry() ] ] );
+        EcpayPaymentClient::$do_action_results = [ $timeout ];
+        $r    = $refund( 1000.0, $bad );
+        $show = (string) ( $r['frozen_message'] ?? '' );
+        $assert(
+            'indeterminate' === ( $r['outcome'] ?? '' ) && ! str_contains( (string) ( $r['message'] ?? '' ) . $show, 'wp ys-' )
+            && str_ends_with( $show, $bad_id ) && ! str_contains( $show, $bad ),
+            "(m12:{$label}) [修前紅] 這一筆的請求編號格式不對 → 不組指令，請主機管理者到綠界後台核對"
+        );
+
+        // 先前那一筆的請求編號格式不對，這一筆正常。
+        $seed( [ '_ys_ecpay_refunds' => [ $bad => $pending ] ] );
+        $r = $refund();
+        $assert(
+            '先前有一筆退款還沒有記下結果，這次沒有送出退款。請先到綠界後台查先前那一筆有沒有退成功。' . $bad_id === ( $r['frozen_message'] ?? null )
+            && $commands_ok( (string) ( $r['message'] ?? '' ), [ 'req-1' ] ),
+            "(m13:{$label}) [修前紅] 先前那一筆的請求編號格式不對 → 不組那一筆的指令，這一筆的指令照常"
+        );
+
+        // 先前那一筆正常，這一筆的請求編號格式不對。
+        $seed( [ '_ys_refund_finalization' => [ $bad => $core_entry() ], '_ys_ecpay_refunds' => [ 'other-req' => $pending ] ] );
+        $r = $refund( 1000.0, $bad );
+        $assert(
+            '先前有一筆退款還沒有記下結果，這次沒有送出退款。請先到綠界後台查先前那一筆有沒有退成功。' . $instruction( 'other-req' ) . '這次的' . $bad_id === ( $r['frozen_message'] ?? null )
+            && str_ends_with( (string) ( $r['message'] ?? '' ), '這次的退款要求沒有送到綠界，但這次的' . $bad_id )
+            && $commands_ok( (string) ( $r['message'] ?? '' ), [ 'other-req' ] ),
+            "(m14:{$label}) [修前紅] 這一筆的請求編號格式不對 → 只組先前那一筆的指令"
+        );
+
+        // 兩筆的請求編號格式都不對。
+        $seed( [ '_ys_refund_finalization' => [ $bad . 'x' => $core_entry() ], '_ys_ecpay_refunds' => [ $bad => $pending ] ] );
+        $r = $refund( 1000.0, $bad . 'x' );
+        $assert(
+            '先前有一筆退款還沒有記下結果，這次沒有送出退款。請先到綠界後台查先前那一筆有沒有退成功。' . $bad_id === ( $r['frozen_message'] ?? null )
+            && ! str_contains( (string) ( $r['message'] ?? '' ), 'wp ys-' )
+            && str_ends_with( (string) ( $r['message'] ?? '' ), '這次的退款要求沒有送到綠界，但這次的' . $bad_id ),
+            "(m15:{$label}) [修前紅] 兩筆的請求編號格式都不對 → 都不組指令"
+        );
+    }
+    $edge = str_repeat( 'a', 191 );
+    $seed( [ '_ys_refund_finalization' => [ $edge => $core_entry() ] ] );
+    EcpayPaymentClient::$do_action_results = [ $timeout ];
+    $r = $refund( 1000.0, $edge );
+    $assert(
+        str_contains( (string) ( $r['message'] ?? '' ), $command( $edge, 'paid' ) ) && $commands_ok( (string) ( $r['message'] ?? '' ), [ $edge ] ),
+        '(m16) [修前紅] 191 字的請求編號仍符合格式 → 照常附上加了引號的指令'
     );
 
     echo "\nrefund authorization contract: {$pass} PASS / {$fail} FAIL\n";

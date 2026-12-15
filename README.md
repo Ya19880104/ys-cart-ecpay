@@ -2,7 +2,7 @@
 
 Standalone ECPay provider plugin for YS CART.
 
-Current version: **0.5.13**
+Current version: **0.5.14**
 
 ## Features
 
@@ -87,7 +87,12 @@ Current version: **0.5.13**
 - PHP 8.2+
 - PHP `mbstring` is recommended but not required; the provider includes a UTF-8-safe
   fallback for ECPay field-length limits.
-- **YS CART 2.67.11+** (global AIO, ECPG and logistics requirement; on top of the 2.56.12 set — typed
+- **YS CART 3.0.5+**. Letting go of an existing shipment and rebuilding it, and sending the YS CART order
+  number to ECPay as the shipment number, both need Core 3.0.5.
+- **Runtime floor: YS CART 2.67.11.** On Core 2.67.11 up to (not including) 3.0.5 the plugin still loads:
+  payments and shipping keep working as in 0.5.13, rebuilding a shipment is not offered, and the ECPay
+  settings page says which Core version to update to. The floor comes from the capabilities below
+  (global AIO, ECPG and logistics; on top of the 2.56.12 set — typed
   fulfillment, durable logistics query, saved-address provider identity,
   encrypted-secret capability — the 2.58.0 pair contract additionally requires the shared
   `payment_detail` CAS service, stable payment operation keys, typed replay
@@ -101,7 +106,7 @@ Current version: **0.5.13**
 - **Multi-temperature mapping:** paired Core 2.67.0+. The provider exposes its
   11-method `temperature_layer_mapping_v1` capability only when that Core is loaded.
 
-### Why YS CART 2.67.11 is a hard requirement
+### Why nothing loads below YS CART 2.67.11
 
 This plugin does not carry its own writer for the order `payment_detail` column.
 It writes through the core's `YSPaymentDetailStore` compare-and-swap service and
@@ -119,7 +124,7 @@ through `YSCreditCard`'s token authority. ECPG also requires the complete
 `YSPaymentEffects` receipt API and initial-subscription card binder before that
 method is registered.
 
-If the core is older, the plugin **registers no payment gateways and no shipping
+Below 2.67.11 the plugin **registers no payment gateways and no shipping
 methods** and shows an admin notice instead. A provider that is registered but
 cannot persist safely is more dangerous than one that is visibly absent — the
 first one takes money.

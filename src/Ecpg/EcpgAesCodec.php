@@ -38,12 +38,12 @@ final class EcpgAesCodec {
 		// 綠界兩種都解得開；這裡與 SDK 一致，讓測試向量可以逐位元比對。
 		$json = json_encode( $data );
 		if ( false === $json ) {
-			throw new \InvalidArgumentException( 'ECPG payload cannot be JSON-encoded: ' . json_last_error_msg() );
+			throw new \InvalidArgumentException( '付款資料轉成 JSON 時發生錯誤：' . json_last_error_msg() );
 		}
 
 		$cipher = openssl_encrypt( urlencode( $json ), self::METHOD, $hash_key, OPENSSL_RAW_DATA, $hash_iv );
 		if ( false === $cipher ) {
-			throw new \RuntimeException( 'ECPG AES encryption failed.' );
+			throw new \RuntimeException( '付款資料加密沒有完成。' );
 		}
 
 		return base64_encode( $cipher );
@@ -77,7 +77,7 @@ final class EcpgAesCodec {
 
 	private static function assert_key_material( string $hash_key, string $hash_iv ): void {
 		if ( 16 !== strlen( $hash_key ) || 16 !== strlen( $hash_iv ) ) {
-			throw new \InvalidArgumentException( 'ECPG HashKey and HashIV must each be exactly 16 bytes.' );
+			throw new \InvalidArgumentException( 'HashKey 和 HashIV 必須各是 16 個字元，請到綠界設定頁核對。' );
 		}
 	}
 }

@@ -37,6 +37,15 @@ final class CoreRefundAuthorization {
     /** 必須存在且為 false 的旗標。 */
     private const REQUIRED_FALSE_FLAGS = [ 'finalized', 'provider_done', 'record_only' ];
 
+    /** 請求編號放不進指令時，接在說明後面的下一步。 */
+    public const BAD_REQUEST_ID = '請求編號格式不對，請主機管理者到綠界後台核對後再處理。';
+
+    /**
+     * 請求編號要符合這個格式，才放進給人複製執行的指令。和 YS CART 核對請求編號的格式相同：
+     * 英數字開頭，只含英數字與 . _ : -，最多 191 字。
+     */
+    private const COMMAND_REQUEST_ID = '/^[A-Za-z0-9][A-Za-z0-9._:-]{0,190}$/D';
+
     /**
      * 驗證核心 entry 是否授權「現在送出金流動作」
      *
@@ -73,7 +82,7 @@ final class CoreRefundAuthorization {
 
             $raw = $core_entry[ $flag ];
 
-            // 🔴 #2F：**只**接受 exact bool。
+            // 🔴 **只**接受 exact bool。
             //
             // Core 產出的契約是 `false`／`true`，不是 `0`／`'0'`。接受後者等於接受
             // 一份不知道從哪來的值——被其他外掛改過的 entry、部分寫入的 entry、
@@ -93,7 +102,7 @@ final class CoreRefundAuthorization {
             ];
         }
 
-        // 🔴 #2F：金額只接受 Core 產出的 canonical **正整數**。
+        // 🔴 金額只接受 Core 產出的 canonical **正整數**。
         // string／float 都不是 Core 寫出來的形狀；接受它們等於接受未知來源。
         $raw_amount  = $core_entry['amount'] ?? null;
         $core_amount = is_int( $raw_amount ) && $raw_amount > 0 ? $raw_amount : null;
@@ -149,5 +158,32 @@ final class CoreRefundAuthorization {
         }
 
         return null;
+    }
+
+    /**
+     * 給主機管理者複製執行的 YS CART 退款核定指令；請求編號格式不對時回 null，不組指令。
+     *
+     * 請求編號可能由呼叫端自己帶，所以先核格式，每個參數再用單引號包住，貼進終端機時不會被當成別的指令或參數。
+     */
+    public static function resolve_command( int $order_id, string $request_id, string $mark ): ?string {
+        if ( $order_id <= 0 || ! in_array( $mark, [ 'paid', 'aborted' ], true )
+            || 1 !== preg_match( self::COMMAND_REQUEST_ID, $request_id ) ) {
+            return null;
+        }
+
+        return 'wp ys-cart refund-finalization resolve'
+            . ' --order=' . self::shell_arg( (string) $order_id )
+            . ' --request=' . self::shell_arg( $request_id )
+            . ' --mark=' . self::shell_arg( $mark );
+    }
+
+    /** 查看本外掛退款紀錄的指令（只讀）。 */
+    public static function attempts_command( int $order_id ): string {
+        return 'wp ys-ecpay refund-attempts list --order=' . self::shell_arg( (string) max( 0, $order_id ) );
+    }
+
+    /** 用單引號包住一個參數；值裡的單引號照命令列的寫法跳開（核對過格式的值不會有單引號）。 */
+    private static function shell_arg( string $value ): string {
+        return "'" . str_replace( "'", "'\\''", $value ) . "'";
     }
 }

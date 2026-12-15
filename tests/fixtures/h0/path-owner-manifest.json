@@ -14,7 +14,8 @@
       "outer_loader": [
         "ys-cart.php"
       ],
-      "local_owner": "tests/regression/v25940_h0_custody_owner_contract.php"
+      "local_owner": "tests/regression/v25940_h0_custody_owner_contract.php",
+      "state": "planned"
     },
     "ecpay": {
       "main": "ys-cart-ecpay.php",
@@ -36,23 +37,116 @@
     }
   },
   "frozen_inputs": {
-    "package_2_0_5": {
-      "logical_root": "fixture:package-2.0.5",
-      "file_count": 23,
-      "external_manifest_file_sha256": "35df9c9f7177a961b0a0de411f411f5561cd314759a45f09ec55f29fbf187148"
-    },
-    "shipping_reviewed_d703ca97": {
-      "logical_root": "fixture:shipping-d703ca97-hub-profile",
-      "file_count": 18,
-      "external_manifest_file_sha256": "a9cbde0f206d3e1459df1543c8db911f0fd7223f2df3508c2a77d261dff7c5a7"
-    },
-    "php_8_1": {
-      "version": "8.1.31",
-      "executable_sha256": "bc475b6b92fd785e079356e83f3cb040d0e5d9d2a66b0f09906347fd6dbd457e"
-    },
     "php_8_2": {
       "version": "8.2.30",
       "executable_sha256": "be439ac9d985347121142e2a077f0f1cd0d1e40f80edaaa76fc4e0f8414c42cd"
+    },
+    "php_8_5": {
+      "version": "8.5.4",
+      "executable_sha256": "a057b756c970f54f5127460f542c6b8b37a46949e5cae35594846ef44fe8bdd8"
+    },
+    "bundled_hub_client": {
+      "version": "2.0.7",
+      "file_count": 19,
+      "file_manifest_form": "path<TAB>raw-bytes<TAB>sha256, sorted path, UTF-8 LF, trailing LF; no EOL normalization",
+      "file_manifest_sha256": "c57e06ca081847e6bb80b73a9cb37dd33dc620a4fa160b0e68da2d3d99f4fd44",
+      "files": [
+        {
+          "path": "assets/css/ys-marketplace.css",
+          "bytes": 30215,
+          "sha256": "b3779fa52f152a5c1e4e1234006e41565366391bbeea04d5d642d285bb92e155"
+        },
+        {
+          "path": "assets/js/ys-marketplace.js",
+          "bytes": 60607,
+          "sha256": "dd901a9e5c411973690705db855eae10946848ef2a39cfb6cfb1926032c1a36c"
+        },
+        {
+          "path": "index.php",
+          "bytes": 28,
+          "sha256": "bd48c24ce4500e60d2524571756787283f0d3fbfa50b116331309c09773f0cd1"
+        },
+        {
+          "path": "src/Admin/YSHubRestController.php",
+          "bytes": 35898,
+          "sha256": "58e30d0eaf821a18b4fc037909d50156e627b14ceefc0394f3c5cdd595d27ff9"
+        },
+        {
+          "path": "src/Admin/YSToolboxMenuNormalizer.php",
+          "bytes": 5439,
+          "sha256": "9af055cfbf6d9a8baa7ed9b40b84fa29aa6978c1b347fb36caa51da3d2f74eab"
+        },
+        {
+          "path": "src/Database/YSHubClientLogRepo.php",
+          "bytes": 11371,
+          "sha256": "e558ab70615750bb01ad2cb3f1611af24103bef6edafa2bdc8f9624abcb69c85"
+        },
+        {
+          "path": "src/Database/YSHubClientSettingsRepo.php",
+          "bytes": 6555,
+          "sha256": "b7f820a676b7a005f4ebc429ae2265393cc20690724e9c8a36ad6e6109323f3f"
+        },
+        {
+          "path": "src/Database/YSHubClientTableMaker.php",
+          "bytes": 29885,
+          "sha256": "2014cf631eba8dccd6da6bf59b649d94a96d09a69770909780fd6e7284572e4f"
+        },
+        {
+          "path": "src/Http/YSCircuitBreaker.php",
+          "bytes": 4027,
+          "sha256": "60cc473db1d4fb08cfd1785f12ce4fd48c8ffb07123c3020c91bf9bcee54010f"
+        },
+        {
+          "path": "src/Http/YSHubApiClient.php",
+          "bytes": 7596,
+          "sha256": "a98cb6b64d7da5bb5fb6a470f05e1f92bcc54aa066c50fa41339b5fe626d4d31"
+        },
+        {
+          "path": "src/Marketplace/YSMarketplaceInstaller.php",
+          "bytes": 8275,
+          "sha256": "02f58a461d27c2cd81305d644903e73d5757eeac0db645502ef70cd0b86bc3b7"
+        },
+        {
+          "path": "src/Marketplace/YSMarketplacePage.php",
+          "bytes": 4962,
+          "sha256": "bc2e079852679089e5b11be2e12b3e60049460079174bdb5c1d3a42bb496cba4"
+        },
+        {
+          "path": "src/Registry/YSEndpointRegistry.php",
+          "bytes": 1505,
+          "sha256": "f00966b2ebcfa03bb7492fd335fe59904debc9356850df8c66e0e9a3186b1c82"
+        },
+        {
+          "path": "src/Updater/YSPluginInfo.php",
+          "bytes": 12394,
+          "sha256": "31da7c52fdfc3679de4c0882d761144ca0c0f0ac76c4555926f2e6b82bee41f3"
+        },
+        {
+          "path": "src/Updater/YSUpdateChecker.php",
+          "bytes": 11289,
+          "sha256": "242ea642dbb89f4820c276ad2954063edc3d0d96558da8a4ab971943e96cac68"
+        },
+        {
+          "path": "src/YSPluginHubClient.php",
+          "bytes": 7564,
+          "sha256": "bac4f21292b077a451f5cbf9d1982ba2b90f1f5808222824d728b5e66cfc2bbf"
+        },
+        {
+          "path": "templates/logs-page.php",
+          "bytes": 13751,
+          "sha256": "a5736ec24daee3d4d4e98a25c3ed9ede3ba652e7d4f94bcd74e04dce53e97d09"
+        },
+        {
+          "path": "templates/marketplace-page.php",
+          "bytes": 2794,
+          "sha256": "aef61c060ba37e942c874d4ef2f7832740d49825c800cb8f256f16fb811c2356"
+        },
+        {
+          "path": "ys-plugin-hub-client.php",
+          "bytes": 7166,
+          "sha256": "c54a5b95ae953c5e8f634bb85bbad1a36f3b32f856b57419ff790ec323b4832e"
+        }
+      ]
     }
   },
   "gates": {
@@ -64,35 +158,25 @@
         "shipping": "tests/regression/v100_h0_custody_owner_contract.php"
       }
     },
-    "F_PROFILE_IDENTITY": {
-      "phase": "focused",
-      "owner": "core:tests/cross-h0/v25941_h0_profile_inventory_red.php"
-    },
-    "F_LOAD_ORDER": {
-      "phase": "focused",
-      "owner": "core:tests/cross-h0/v25942_h0_load_order_red.php"
-    },
-    "F_SCHEMA_CAPABILITY_CURRENT_RED": {
-      "phase": "focused",
-      "owner": "core:tests/cross-h0/v25943_h0_schema_fence_contract.php"
-    },
-    "F_SCHEMA_FENCE": {
-      "phase": "focused",
-      "state": "deferred",
-      "owner": "core:tests/cross-h0/v25947_h0_schema_fence_behavior_contract_red.php",
-      "prerequisite": "frozen-query-budget-and-live-db-fault-harness"
-    },
     "Z_PACKAGE_PARITY": {
-      "phase": "final"
+      "phase": "final",
+      "means": {
+        "shipping": "bin/build-release.php依bin/release-manifest.php建立產物，逐項比對套件內容與清單。",
+        "ecpay": "bin/build-release.php依bin/release-policy.php建立產物，逐項比對套件內容與清單。"
+      }
     },
     "Z_RELEASE_IDENTITY": {
-      "phase": "final"
+      "phase": "final",
+      "means": "三處一致：主檔標頭Version、主檔版本常數、CHANGELOG跳過## Unreleased後第一個版號標題。release-manifest沒有版號欄；FABLE-YS-383 §1.2第3點的第三處依CTRL1015 H0-Q1-ANSWER丙案改用版本常數，FABLE可否決；不改builder或release-manifest schema。"
     },
     "Z_CROSS_H0": {
-      "phase": "final"
+      "phase": "final",
+      "state": "not_built",
+      "means": "跨repo自動化從未建置，不列入任何rule或automatic escalation；3.0.x H0-CROSS-CUSTODY由使用者決定建置或退場。"
     },
     "Z_WHOLE_REVIEW": {
-      "phase": "final"
+      "phase": "final",
+      "means": "兩關：非作者審查與獨立機械核；不是本地測試名稱。"
     }
   },
   "path_sets": {
@@ -278,15 +362,10 @@
       "id": "shared-runtime-custody",
       "path_set": "shared_runtime",
       "required_focused": [
-        "F_LOCAL_CUSTODY",
-        "F_PROFILE_IDENTITY",
-        "F_LOAD_ORDER",
-        "F_SCHEMA_CAPABILITY_CURRENT_RED",
-        "F_SCHEMA_FENCE"
+        "F_LOCAL_CUSTODY"
       ],
       "required_final": [
         "Z_PACKAGE_PARITY",
-        "Z_CROSS_H0",
         "Z_WHOLE_REVIEW"
       ]
     },
@@ -294,12 +373,10 @@
       "id": "outer-bootstrap-custody",
       "path_set": "outer_bootstrap",
       "required_focused": [
-        "F_LOCAL_CUSTODY",
-        "F_LOAD_ORDER"
+        "F_LOCAL_CUSTODY"
       ],
       "required_final": [
         "Z_RELEASE_IDENTITY",
-        "Z_CROSS_H0",
         "Z_WHOLE_REVIEW"
       ]
     },
@@ -322,7 +399,6 @@
         "F_LOCAL_CUSTODY"
       ],
       "required_final": [
-        "Z_CROSS_H0",
         "Z_WHOLE_REVIEW"
       ]
     },
@@ -333,22 +409,18 @@
         "F_LOCAL_CUSTODY"
       ],
       "required_final": [
-        "Z_PACKAGE_PARITY",
-        "Z_CROSS_H0"
+        "Z_PACKAGE_PARITY"
       ]
     },
     {
       "id": "version-identity-custody",
       "path_set": "version_identity",
       "required_focused": [
-        "F_LOCAL_CUSTODY",
-        "F_PROFILE_IDENTITY",
-        "F_LOAD_ORDER"
+        "F_LOCAL_CUSTODY"
       ],
       "required_final": [
         "Z_RELEASE_IDENTITY",
         "Z_PACKAGE_PARITY",
-        "Z_CROSS_H0",
         "Z_WHOLE_REVIEW"
       ]
     }
@@ -357,14 +429,11 @@
     {
       "id": "version-or-identity-change",
       "required_focused": [
-        "F_LOCAL_CUSTODY",
-        "F_PROFILE_IDENTITY",
-        "F_LOAD_ORDER"
+        "F_LOCAL_CUSTODY"
       ],
       "required_final": [
         "Z_RELEASE_IDENTITY",
         "Z_PACKAGE_PARITY",
-        "Z_CROSS_H0",
         "Z_WHOLE_REVIEW"
       ]
     }
@@ -375,6 +444,33 @@
   },
   "integrity": {
     "algorithm": "sha256",
-    "manifest_sha256": "122f4d97b45d44d03cbc3761480874ed6629942973d5dbd183834688a5e022a3"
+    "manifest_sha256": "c4812fc7c04e1d0f28180738b5d1ceae9ed94d70b8038fc566ca5b5f3ac19dbe"
+  },
+  "planned_gates": {
+    "F_PROFILE_IDENTITY": {
+      "phase": "focused",
+      "owner": "core:tests/cross-h0/v25941_h0_profile_inventory_red.php",
+      "state": "not_built",
+      "note": "FABLE-YS-383：核心從未建置此owner；原路徑保留供3.0.x H0-CROSS-CUSTODY規劃，V3.0不得要求此關卡。"
+    },
+    "F_LOAD_ORDER": {
+      "phase": "focused",
+      "owner": "core:tests/cross-h0/v25942_h0_load_order_red.php",
+      "state": "not_built",
+      "note": "FABLE-YS-383：核心從未建置此owner；原路徑保留供3.0.x H0-CROSS-CUSTODY規劃，V3.0不得要求此關卡。"
+    },
+    "F_SCHEMA_CAPABILITY_CURRENT_RED": {
+      "phase": "focused",
+      "owner": "core:tests/cross-h0/v25943_h0_schema_fence_contract.php",
+      "state": "not_built",
+      "note": "FABLE-YS-383：核心從未建置此owner；原路徑保留供3.0.x H0-CROSS-CUSTODY規劃，V3.0不得要求此關卡。"
+    },
+    "F_SCHEMA_FENCE": {
+      "phase": "focused",
+      "state": "not_built",
+      "owner": "core:tests/cross-h0/v25947_h0_schema_fence_behavior_contract_red.php",
+      "prerequisite": "frozen-query-budget-and-live-db-fault-harness",
+      "note": "FABLE-YS-383：核心從未建置此owner；原路徑保留供3.0.x H0-CROSS-CUSTODY規劃，V3.0不得要求此關卡。"
+    }
   }
 }

@@ -18,6 +18,7 @@
  * 政策的 entry 檢查跑反例（duplicate／traversal／absolute／backslash／drive letter）。
  *
  * Run: php tests/regression/v004_release_package_contract.php
+ * 唯讀來源的離線格：同一命令加 --build-fixture，只在 TMP 建同 HEAD 的包再驗。
  */
 
 declare(strict_types=1);
@@ -51,6 +52,72 @@ try {
     $builderSource = ys_cart_ecpay_release_git($root, ['cat-file', 'blob', $scan['head'] . ':bin/build-release.php']);
 } catch (RuntimeException $error) {
     $abort($error->getMessage());
+}
+
+// 明確選用的測試前置；預設仍要求正式 artifacts 產物，不把缺包降為略過。
+if (($argv[1] ?? '') === '--build-fixture') {
+    if (count($argv) !== 2) {
+        $abort('Usage: php v004_release_package_contract.php [--build-fixture]');
+    }
+    if ('' !== trim(ys_cart_ecpay_release_git($root, ['status', '--porcelain', '--untracked-files=no']))) {
+        $abort('Refusing to build the test fixture from a dirty tracked source tree.');
+    }
+    $arena = rtrim(sys_get_temp_dir(), '/\\') . '/ys-ecpay-v004-' . bin2hex(random_bytes(8));
+    if (!mkdir($arena, 0700)) {
+        $abort('Unable to create the private v004 build directory.');
+    }
+    $fixture = $arena . '/source';
+    $steps = [];
+    $run = static function (array $command, string $name, string $cwd) use ($arena, &$steps): array {
+        $stdout = $arena . '/' . $name . '.stdout.raw';
+        $stderr = $arena . '/' . $name . '.stderr.raw';
+        $process = proc_open($command, [0 => ['pipe', 'r'], 1 => ['file', $stdout, 'x'], 2 => ['file', $stderr, 'x']], $pipes, $cwd, null, ['bypass_shell' => true]);
+        if (!is_resource($process)) {
+            throw new RuntimeException('Unable to start the v004 fixture step: ' . $name);
+        }
+        fclose($pipes[0]);
+        $rc = proc_close($process);
+        $row = ['step' => $name, 'argv' => $command, 'rc' => $rc,
+            'stdout' => $stdout, 'stdout_sha256' => hash_file('sha256', $stdout),
+            'stderr' => $stderr, 'stderr_sha256' => hash_file('sha256', $stderr)];
+        $steps[] = $row;
+        return $row + ['stdout_bytes' => (string) file_get_contents($stdout), 'stderr_bytes' => (string) file_get_contents($stderr)];
+    };
+    $gitOptions = ['git', '-c', 'maintenance.auto=false', '-c', 'gc.auto=0', '-c', 'core.autocrlf=false', '-c', 'core.eol=lf'];
+    $commands = [
+        ['clone', [...$gitOptions, 'clone', '--no-hardlinks', '--quiet', '--no-checkout', '--', $root, $fixture], $arena],
+        ['checkout', [...$gitOptions, '-C', $fixture, 'checkout', '--quiet', '--detach', $scan['head']], $arena],
+        ['build', [PHP_BINARY, $fixture . '/bin/build-release.php'], $fixture],
+    ];
+    $failure = null;
+    foreach ($commands as [$name, $command, $cwd]) {
+        $result = $run($command, $name, $cwd);
+        if ($result['rc'] !== 0 || $result['stderr_bytes'] !== '') {
+            $failure = $name;
+            break;
+        }
+    }
+    $contract = null;
+    if ($failure === null) {
+        if (trim(ys_cart_ecpay_release_git($fixture, ['rev-parse', 'HEAD'])) !== $scan['head']) {
+            $failure = 'exact-head';
+        } else {
+            // 重入同一份、未放寬的原契約；不傳本旗標，所以不會遞迴建置。
+            $contract = $run([PHP_BINARY, $fixture . '/tests/regression/v004_release_package_contract.php'], 'contract', $fixture);
+        }
+    }
+    $receiptPath = $arena . '/receipt.json';
+    file_put_contents($receiptPath, json_encode(['source_root' => $root, 'head' => $scan['head'], 'fixture' => $fixture,
+        'preparation_failure' => $failure, 'steps' => $steps], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
+    echo 'BUILD_FIXTURE_RECEIPT ' . json_encode(['path' => $receiptPath, 'sha256' => hash_file('sha256', $receiptPath)], JSON_UNESCAPED_SLASHES) . "\n";
+    if ($failure !== null) {
+        $abort('The v004 TMP build fixture failed at ' . $failure . '; all raw files are retained in ' . $arena);
+    }
+    echo $contract['stdout_bytes'];
+    if ($contract['stderr_bytes'] !== '') {
+        fwrite(STDERR, $contract['stderr_bytes']);
+    }
+    exit($contract['rc']);
 }
 
 // ── A. 政策本身的反例（先驗工具，再用工具驗產物）──────────────────────────
@@ -235,6 +302,9 @@ $anchors = [
     'skills/ys-cart-ecpay-headless.md',
     'src/Plugin.php',
     'templates/admin/ecpay-settings.php',
+    'templates/admin/ecpay-settings-kh.php',
+    'templates/admin/ecpay-settings-errors.php',
+    'assets/js/ys-ecpay-admin-settings-kh.js',
     'vendor/autoload.php',
     'vendor/yangsheep/ys-plugin-hub-client/ys-plugin-hub-client.php',
     'vendor/yangsheep/ys-plugin-hub-client/src/Updater/YSUpdateChecker.php',
@@ -248,7 +318,7 @@ $assert(!in_array('CHANGELOG.md', $scan['files'], true), '(C3) CHANGELOG.md 不�
 // gitignored 的證據路徑，以及尚未完成的 gate——給我們自己看的作業文件，隨包散佈
 // 到每一個安裝站點沒有任何好處。以 exact path 斷言而非前綴比對：docs/ 底下的
 // 其他文件（headless.md）仍應出貨。檔案必須留在 repo，只是不出貨。
-$mustNotShip = ['docs/credit-refund-sandbox-gate.md'];
+$mustNotShip = ['docs/credit-refund-sandbox-gate.md', 'docs/unify-a9-khamba.md'];
 $shipLeaks   = [];
 $missingDocs = [];
 foreach ($mustNotShip as $forbidden) {

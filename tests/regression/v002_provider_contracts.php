@@ -43,10 +43,11 @@ $requiredPluginStrings = [
     'ys_ec_shipping_requester',
     'ys_ec_shipping_carrier_adapter',
     'ys_ec_shipping_provider_labels',
-    'ys_ec_ecpay_credit',
-    'ys_ec_ecpay_atm',
-    'ys_ec_ecpay_cvs',
-    'ys_ec_ecpay_barcode',
+    // 具名的期望變更（D-0822，主控裁定「ECPay 通知路由解綁」）：原本這裡要 Plugin 原文出現 ys_ec_ecpay_credit／atm／cvs／
+    // barcode 四個付款方式 ID，實際只靠 Plugin::REGISTERED_GATEWAY_IDS 撐著（付款回呼路由看「有沒有方式開著」用的手列清單）。
+    // 路由改成只看憑證後那份清單移除；閘道本來就由 register_gateways() 照付款型錄逐一註冊，與下面物流同一個理由。
+    // 改驗 Plugin 引用付款型錄，四個方式 ID 改到型錄檔驗（見下面 $requiredPaymentCatalogIds）。
+    'EcpayPaymentCatalog::all()',
     // 合流後（0.2.16 main）：物流方式由型錄逐一註冊——Plugin 不再抄方式 ID，
     // 「型錄加了、註冊忘了」在語法上不可能發生。這裡改驗 Plugin 引用型錄。
     'EcpayShippingCatalog::all()',
@@ -55,6 +56,21 @@ $requiredPluginStrings = [
 foreach ($requiredPluginStrings as $needle) {
     if (false === strpos($plugin, $needle)) {
         fail_contract("Plugin contract missing: {$needle}");
+    }
+}
+
+// D-0822：付款方式 ID 的權威＝付款型錄（Plugin::register_gateways() 照它註冊）。原本在 Plugin 原文驗的四個方式改在這裡驗。
+$paymentCatalog = read_required($root . '/src/Payment/EcpayPaymentCatalog.php');
+$requiredPaymentCatalogIds = [
+    'ys_ec_ecpay_credit',
+    'ys_ec_ecpay_atm',
+    'ys_ec_ecpay_cvs',
+    'ys_ec_ecpay_barcode',
+];
+
+foreach ($requiredPaymentCatalogIds as $needle) {
+    if (false === strpos($paymentCatalog, "'{$needle}'")) {
+        fail_contract("Payment catalog contract missing: {$needle}");
     }
 }
 

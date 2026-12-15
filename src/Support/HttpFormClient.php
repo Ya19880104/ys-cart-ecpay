@@ -10,7 +10,7 @@ final class HttpFormClient {
 	 * @param array<string,mixed> $fields
 	 * @return array{success:bool,outcome:string,body:string,params:array<string,string>,message:string}
 	 */
-	public function post( string $url, array $fields, int $timeout = 20 ): array {
+	public function post( string $url, array $fields, int $timeout = 30 ): array {
 		return $this->post_with_parser( $url, $fields, $timeout, false );
 	}
 
@@ -31,7 +31,7 @@ final class HttpFormClient {
 	 * @param array<string,mixed> $fields
 	 * @return array{success:bool,outcome:string,body:string,params:array<string,string>,message:string}
 	 */
-	public function post_verified( string $url, array $fields, int $timeout = 20 ): array {
+	public function post_verified( string $url, array $fields, int $timeout = 30 ): array {
 		return $this->post_with_parser( $url, $fields, $timeout, true );
 	}
 
@@ -57,7 +57,7 @@ final class HttpFormClient {
 				'outcome' => 'indeterminate',
 				'body'    => '',
 				'params'  => [],
-				'message' => $response->get_error_message(),
+				'message' => sprintf( '連線綠界時發生錯誤，沒有收到綠界完整的回覆。連線時的錯誤：「%s」。請到綠界後台查看這張訂單的物流單。', $response->get_error_message() ),
 			];
 		}
 
@@ -69,7 +69,7 @@ final class HttpFormClient {
 				'outcome' => 'indeterminate',
 				'body'    => (string) wp_remote_retrieve_body( $response ),
 				'params'  => [],
-				'message' => sprintf( '供應商回應 HTTP %d，無法判定這次請求是否已被處理。', $code ),
+				'message' => sprintf( '綠界回覆 HTTP %d，沒有讀到處理結果。請到綠界後台查看這張訂單的物流單。', $code ),
 			];
 		}
 
@@ -85,6 +85,23 @@ final class HttpFormClient {
 			'params'  => $params,
 			'message' => '',
 		];
+	}
+
+	/**
+	 * 綠界回覆的原始訊息，註明是綠界回的內容；沒有訊息時回空字串。
+	 *
+	 * @param array<string,mixed> $params 綠界回覆解析後的欄位
+	 */
+	public static function provider_reply( array $params ): string {
+		$reply = $params['RtnMsg'] ?? null;
+		if ( ! is_scalar( $reply ) || '' === trim( (string) $reply ) ) {
+			return '';
+		}
+		$code = $params['RtnCode'] ?? null;
+
+		return is_scalar( $code ) && '' !== trim( (string) $code )
+			? sprintf( '綠界回覆的內容：「%s」（RtnCode %s）。', (string) $reply, (string) $code )
+			: sprintf( '綠界回覆的內容：「%s」。', (string) $reply );
 	}
 
 	/**
@@ -122,7 +139,7 @@ final class HttpFormClient {
 
 		// 🔴 v0.2.13：前綴不只 0/1。stage 實測官方的同步拒絕還有
 		// `10500040|商品金額範圍為1~20000元` 這種**數字錯誤碼開頭**的形狀
-		// （FINDINGS-STAGE-2026-08-13）。regex 只吃 [01] 的話，錯誤碼開頭的
+		// （綠界測試環境實測，2026-08-13）。regex 只吃 [01] 的話，錯誤碼開頭的
 		// 回應會掉進 parse_str 的 fallback，`_status_prefix` 消失。
 		if ( preg_match( '/^([0-9]+)\|(.*)$/s', $body, $matches ) ) {
 			$payload = trim( $matches[2] );

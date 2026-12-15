@@ -10,7 +10,7 @@ defined( 'ABSPATH' ) || exit;
  *
  * 訂閱綁定的選店 token 不能放 transient：外部 object cache 的刪除是 MySQL
  * ROLLBACK 救不回來的外部耐久寫，Core 的 profile CAS 一旦 COMMIT 失敗，token
- * 就永遠消失（frozen blocker I2）。因此這一類 token 的**唯一** authority 放在
+ * 就永遠消失。因此這一類 token 的**唯一** authority 放在
  * wp_options 的一列（raw wpdb 直讀直寫），一次性認領是同一條 global $wpdb、
  * 同一個 InnoDB 交易內的 issued→consumed **exact BINARY bytes CAS**：
  * Core ROLLBACK ⇒ generation=N 且 token 回到 issued；COMMIT ⇒ N+1 且 consumed。

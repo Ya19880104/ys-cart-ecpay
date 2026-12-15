@@ -6,6 +6,8 @@ namespace YangSheep\YSCartEcpay\Shipping\Ecpay;
 defined( 'ABSPATH' ) || exit;
 
 use YangSheep\YSCartEcpay\Support\CheckMacValue;
+use YangSheep\YSCartEcpay\Support\CoreShippingContract;
+use YangSheep\YSCartEcpay\Support\InboundVerification;
 use YangSheep\YSCartEcpay\Support\ProviderMaintenanceLock;
 use YangSheep\YSCartEcpay\Support\Settings;
 use YangSheep\YSCartEcpay\Support\ShippingMethodOperability;
@@ -13,6 +15,9 @@ use YangSheep\Ecommerce\Api\Storefront\YSRestAuth;
 use YangSheep\Ecommerce\Services\Setup\YSPageResolver;
 
 final class EcpayStoreSelector {
+	public const CALLBACK_CONTEXT = 'ecpay_store_callback';
+	public const CALLBACK_RATE = [ 300, 60 ];
+
 	private const MAP_PATH = '/Express/map';
 
 	/** 核心的貨到付款金流 ID（與 requester 用同一個常數語意）。 */
@@ -89,7 +94,7 @@ final class EcpayStoreSelector {
 
 		$return_url = self::sanitize_return_url( $return_url, $cart_scope );
 
-		// 🔴 R14 reader lease：地圖表單以當下物流憑證簽章——設定 commit 期間
+		// 🔴 reader lease：地圖表單以當下物流憑證簽章——設定 commit 期間
 		// 不開地圖（回 false＝既有「暫時不可用」語意，稍後重試即可）。
 		$lease = ProviderMaintenanceLock::reader_lease();
 		if ( null === $lease ) {
@@ -97,7 +102,7 @@ final class EcpayStoreSelector {
 		}
 
 		$credentials = Settings::logistics_credentials_for_method( $shipping_id );
-		// 🔴 `ExtraData` 是**一次性 nonce**，長度 20 個英數字（CODEX #3W C6）。
+		// 🔴 `ExtraData` 是**一次性 nonce**，長度 20 個英數字。
 		//
 		// 舊版放的是 `wp_generate_uuid4()`——36 個字元，超過官方對 `ExtraData` 的
 		// 20 字上限。綠界端是拒絕還是截斷未經實測，但截斷之後回呼帶回來的值
@@ -151,7 +156,7 @@ final class EcpayStoreSelector {
 
 		$fields['CheckMacValue'] = CheckMacValue::generate( $fields, $credentials['hash_key'], $credentials['hash_iv'], 'md5' );
 
-		// 🔴 R14：表單交付前 own-row fence（stalled 被收割的 request 不交出舊簽章）。
+		// 🔴 表單交付前 own-row fence（stalled 被收割的 request 不交出舊簽章）。
 		if ( ! ProviderMaintenanceLock::reader_fence( $lease->token ) ) {
 			return false;
 		}
@@ -300,6 +305,17 @@ final class EcpayStoreSelector {
 			'principal'         => $principal,
 			'issued_at'         => current_time( 'timestamp' ),
 		];
+		// 後台替訂單重選門市：記下是哪一張訂單，認領時核對。訂單編號來自開地圖時存在伺服器的紀錄，
+		// 不取綠界回呼帶的欄位。開地圖時沒有帶訂單編號就不記，認領規則見 CoreShippingContract::admin_claim_matches()。
+		if ( 'admin' === $record['context'] ) {
+			$order_id = $selection['order_id'] ?? 0;
+			if ( ! is_int( $order_id ) || $order_id < 0 ) {
+				return '';
+			}
+			if ( $order_id > 0 ) {
+				$record['order_id'] = $order_id;
+			}
+		}
 		if ( ! self::has_valid_scope_authority( $record ) ) {
 			return '';
 		}
@@ -423,7 +439,7 @@ final class EcpayStoreSelector {
 	/**
 	 * 讀出這張 token 的 authority 紀錄——**由結帳資料的 cart_scope 決定唯一的
 	 * 儲存來源**：訂閱保留 scope（sub_<id>）只查 durable options 列；其他 scope
-	 * 只查 transient。絕不雙查（雙 authority＝I2 的根因形狀）。
+	 * 只查 transient。絕不雙查（雙 authority＝訂閱選店 token 遺失問題的根因形狀）。
 	 *
 	 * @param array<string,mixed> $data
 	 * @return array{record:?array,durable:bool,state:string,bytes:string,token:string,reject:?string}
@@ -499,7 +515,7 @@ final class EcpayStoreSelector {
 	public static function verify_selection( array $data, string $shipping_id, string $payment_method ): ?string {
 		$token = trim( (string) ( $data['ecpay_store_token'] ?? '' ) );
 		if ( '' === $token ) {
-			return '請重新選擇取貨門市（缺少門市選擇憑證）。';
+			return '送出的資料沒有這次選好的取貨門市。請重新選擇取貨門市。';
 		}
 
 		$authority = self::read_selection_authority( $data );
@@ -694,6 +710,9 @@ final class EcpayStoreSelector {
 				'store' => [],
 			];
 		}
+		if ( ! CoreShippingContract::admin_claim_matches( $record, $claim_context ) ) {
+			return [ 'error' => '這次選的門市不是替這張訂單選的。請回這張訂單的後台頁，重新按「重選超商」選門市。', 'store' => [] ];
+		}
 		$store = [
 			'cvs_store_id'   => (string) ( $record['store_id'] ?? '' ),
 			'cvs_store_name' => (string) ( $record['store_name'] ?? '' ),
@@ -704,10 +723,10 @@ final class EcpayStoreSelector {
 			// 🔴 訂閱 durable 認領＝同一 global $wpdb、同一 InnoDB 交易內的
 			// issued→consumed exact BINARY bytes CAS，由 Core 的交易圍籬守門：
 			// Core ROLLBACK 會把這次消耗一起回滾（token 回到 issued），COMMIT 則
-			// 讓 generation N+1 與 consumed 一起耐久——I2 的原子性邊界在這裡。
+			// 讓 generation N+1 與 consumed 一起耐久——避免訂閱選店 token 遺失的原子性邊界在這裡。
 			$fence = self::subscription_claim_fence( $claim_context, $record );
 			if ( null === $fence ) {
-				return [ 'error' => '訂閱物流認領缺少有效的交易圍籬，請重新選擇門市。', 'store' => [] ];
+				return [ 'error' => '這次更換訂閱門市的資料沒有核對成功，門市沒有變更。請重新選擇門市。', 'store' => [] ];
 			}
 			if ( ! EcpaySubscriptionSelectionStore::claim(
 				$authority['token'],
@@ -777,14 +796,19 @@ final class EcpayStoreSelector {
 		// session. A malformed callback must not burn the shopper's valid nonce.
 		$map_data = '' !== $temp_id ? get_transient( 'ys_ec_ecpay_map_' . $temp_id ) : false;
 		if ( ! is_array( $map_data ) ) {
-			wp_die( 'Invalid map session.', 'ECPay Store Callback', [ 'response' => 400 ] );
+			if ( '' !== $temp_id ) {
+				InboundVerification::unknown( self::CALLBACK_CONTEXT, 'map_session_unavailable' );
+			}
+			wp_die( '這次選店的資料不存在、已經用過或過期。請回到原本的頁面查看取貨門市；沒有帶入就重新選擇門市。', '綠界門市選擇', [ 'response' => 400 ] );
 		}
 		if ( ! self::has_valid_scope_authority( $map_data ) ) {
-			wp_die( 'Invalid map session authority.', 'ECPay Store Callback', [ 'response' => 400 ] );
+			InboundVerification::unknown( self::CALLBACK_CONTEXT, 'map_session_authority' );
+			wp_die( '這次選店的資料不完整或內容不符，沒有選到門市。請回到原本的頁面，重新選擇門市。', '綠界門市選擇', [ 'response' => 400 ] );
 		}
 
 		if ( ! self::validate_map_owner( $map_data ) ) {
-			wp_die( 'Invalid map session owner.', 'ECPay Store Callback', [ 'response' => 403 ] );
+			self::reject_callback( $request, '目前登入的會員和開始選店時不同，這次沒有選到門市。請回到原本的頁面，重新選擇門市。', 403, InboundVerification::INVALID );
+			return;
 		}
 
 		// 🔴 擁有者只能從 map session **複製**。這個請求是綠界跨站 POST 過來的，
@@ -793,29 +817,31 @@ final class EcpayStoreSelector {
 		// 本版寫的——拒絕比簽出一張不能用的憑證好。
 		$actor = (string) ( $map_data['actor'] ?? '' );
 		if ( '' === $actor ) {
-			wp_die( 'Map session missing actor.', 'ECPay Store Callback', [ 'response' => 400 ] );
+			wp_die( '這次選店的資料不完整，沒有選到門市。請回到原本的頁面，重新選擇門市。', '綠界門市選擇', [ 'response' => 400 ] );
 		}
 
 		$shipping_id = (string) ( $map_data['shipping_id'] ?? '' );
 		if ( '' === $shipping_id || ! isset( self::subtypes()[ $shipping_id ] ) || ! ShippingMethodOperability::is_operable( $shipping_id ) ) {
-			wp_die( 'Shipping method disabled.', 'ECPay Store Callback', [ 'response' => 403 ] );
+			wp_die( '這個取貨方式目前不能用，這次沒有選到門市。請回到原本的頁面，改選其他物流方式。', '綠界門市選擇', [ 'response' => 403 ] );
 		}
 
-		if ( ! self::verify_map_payload( $params, $map_data ) ) {
-			wp_die( 'Invalid map callback payload.', 'ECPay Store Callback', [ 'response' => 400 ] );
+		$failure = null;
+		if ( ! self::verify_map_payload( $params, $map_data, $failure ) ) {
+			self::reject_callback( $request, '綠界送回的門市資料沒有通過驗證，這次沒有選到門市。請回到原本的頁面，重新選擇門市。', 400, $failure );
+			return;
 		}
 		$params = self::sanitize_params( $params );
 
 		$store_id = trim( (string) ( $params['CVSStoreID'] ?? '' ) );
 		if ( '' === $store_id ) {
-			wp_die( 'Missing store id.', 'ECPay Store Callback', [ 'response' => 400 ] );
+			wp_die( '綠界送回的資料沒有門市編號，這次沒有選到門市。請回到原本的頁面，重新選擇門市。', '綠界門市選擇', [ 'response' => 400 ] );
 		}
 
 		if ( ! delete_transient( 'ys_ec_ecpay_map_' . $temp_id ) ) {
-			wp_die( 'Map session already consumed.', 'ECPay Store Callback', [ 'response' => 409 ] );
+			wp_die( '這次選店的結果已經處理過。請回到原本的頁面查看取貨門市；沒有帶入就重新選擇門市。', '綠界門市選擇', [ 'response' => 409 ] );
 		}
 
-		// 🔴 門市**名稱與地址**是瀏覽器帶回來的，不可信（CODEX #3W）。
+		// 🔴 門市**名稱與地址**是瀏覽器帶回來的，不可信。
 		//
 		// 上 wire 的只有 `CVSStoreID`（建單的 `ReceiverStoreID`），它由一次性 nonce
 		// 綁定；名稱與地址只用於顯示與紀錄。因此改成：能從綠界的門市清單查到
@@ -872,10 +898,10 @@ final class EcpayStoreSelector {
 		$token_selection['subscription_id']  = (int) ( $map_data['subscription_id'] ?? 0 );
 		$store_info['selection_token'] = self::issue_selection_token( $token_selection, $actor );
 		if ( '' === $store_info['selection_token'] ) {
-			wp_die( 'Unable to persist store selection.', 'ECPay Store Callback', [ 'response' => 503 ] );
+			wp_die( '門市選擇沒有存成功，這次沒有選到門市。請回到原本的頁面，重新選擇門市。', '綠界門市選擇', [ 'response' => 503 ] );
 		}
 
-		// 🔴 結果留在伺服器，用一次性 result code 交換（CODEX #3W C8）。
+		// 🔴 結果留在伺服器，用一次性 result code 交換。
 		//
 		// 舊版把結果寫進**WordPress origin** 的 localStorage 再 redirect，而
 		// `sanitize_return_url()` 又用 `wp_validate_redirect()` 把外部 return URL
@@ -893,7 +919,7 @@ final class EcpayStoreSelector {
 			} else {
 				delete_transient( self::SELECTION_PREFIX . $store_info['selection_token'] );
 			}
-			wp_die( 'Unable to persist store result.', 'ECPay Store Callback', [ 'response' => 503 ] );
+			wp_die( '門市選擇沒有存成功，這次沒有選到門市。請回到原本的頁面，重新選擇門市。', '綠界門市選擇', [ 'response' => 503 ] );
 		}
 
 		self::render_callback_page( $store_info, $result_code );
@@ -971,11 +997,13 @@ final class EcpayStoreSelector {
 	 * @param array<string,string> $params
 	 * @param array<string,mixed>  $map_data
 	 */
-	private static function verify_map_payload( array $params, array $map_data ): bool {
-		// 🔴 R14 reader lease：選店回呼驗章讀當下憑證——設定 commit 期間拒驗
+	private static function verify_map_payload( array $params, array $map_data, ?string &$failure = null ): bool {
+		$failure = null;
+		// 🔴 reader lease：選店回呼驗章讀當下憑證——設定 commit 期間拒驗
 		// （false＝回呼失敗，顧客重開地圖即可；不會用半套用 tuple 誤判）。
 		$lease = ProviderMaintenanceLock::reader_lease();
 		if ( null === $lease ) {
+			$failure = 'credentials_lease';
 			return false;
 		}
 
@@ -984,6 +1012,11 @@ final class EcpayStoreSelector {
 		if ( '' === $credentials['merchant_id']
 			|| '' === $credentials['hash_key']
 			|| '' === $credentials['hash_iv'] ) {
+			$failure = 'credentials_missing';
+			return false;
+		}
+		if ( ! ProviderMaintenanceLock::reader_fence( $lease->token ) ) {
+			$failure = 'credentials_fence';
 			return false;
 		}
 
@@ -993,19 +1026,23 @@ final class EcpayStoreSelector {
 			'LogisticsSubType' => (string) ( $map_data['logistics_subtype'] ?? '' ),
 		];
 
+		if ( in_array( '', $expected, true ) ) {
+			$failure = 'map_identity_incomplete';
+			return false;
+		}
 		foreach ( $expected as $field => $value ) {
-			if ( '' === $value ) {
+			if ( '' === ( $params[ $field ] ?? '' ) ) {
 				return false;
 			}
-			if ( ! array_key_exists( $field, $params ) ) {
-				return false;
-			}
+		}
+		foreach ( $expected as $field => $value ) {
 			if ( (string) $params[ $field ] !== $value ) {
+				$failure = InboundVerification::INVALID;
 				return false;
 			}
 		}
 
-		// 🔴🔴 **不得要求 `CheckMacValue`**（CODEX #3W C5）。
+		// 🔴🔴 **不得要求 `CheckMacValue`**。
 		//
 		// 綠界的電子地圖回呼**不送簽章**：官方 SDK 的 map response 範例用的是
 		// 不驗簽的 `ArrayResponse`，而且它的 `Factory` 連 hashKey／hashIv 都沒帶
@@ -1024,14 +1061,22 @@ final class EcpayStoreSelector {
 		//
 		// 若對方**確實帶了**簽章，那就驗它（帶錯＝拒絕）——多一層不會有壞處，
 		// 但**缺席不得成為拒絕的理由**。
-		if ( ! ProviderMaintenanceLock::reader_fence( $lease->token ) ) {
+		if ( '' !== ( $params['CheckMacValue'] ?? '' )
+			&& ! CheckMacValue::verify( $params, $credentials['hash_key'], $credentials['hash_iv'], 'md5' ) ) {
+			$failure = InboundVerification::INVALID;
 			return false;
-		}
-		if ( ! empty( $params['CheckMacValue'] ) ) {
-			return CheckMacValue::verify( $params, $credentials['hash_key'], $credentials['hash_iv'], 'md5' );
 		}
 
 		return true;
+	}
+
+	private static function reject_callback( \WP_REST_Request $request, string $message, int $status, ?string $failure ): void {
+		$limited = InboundVerification::rejection( $request, self::CALLBACK_CONTEXT, self::CALLBACK_RATE, $failure );
+		if ( null !== $limited ) {
+			$message = '綠界送回的門市資料沒有通過驗證，這次沒有選到門市。請回到原本的頁面，重新選擇門市。';
+			$status = InboundVerification::error_status( $limited );
+		}
+		wp_die( $message, '綠界門市選擇', [ 'response' => $status ] );
 	}
 
 	/**
@@ -1054,7 +1099,7 @@ final class EcpayStoreSelector {
 	/**
 	 * 發一張一次性的「選店結果提領證」
 	 *
-	 * 🔴 為什麼需要它（CODEX #3W C8）：headless 的 SPA 在**另一個 origin**。
+	 * 🔴 為什麼需要它：headless 的 SPA 在**另一個 origin**。
 	 * 回呼頁面是我們這個 origin 輸出的，它寫的 localStorage 對方讀不到；
 	 * 而 `sanitize_return_url()` 又會把外部 return URL 換掉，連跳回去都做不到。
 	 *
@@ -1087,22 +1132,22 @@ final class EcpayStoreSelector {
 	public static function claim_result_code( string $code, string $principal ): array {
 		$code = trim( $code );
 		if ( 1 !== preg_match( '/^[A-Za-z0-9]{32}$/', $code ) || '' === $principal ) {
-			return [ 'error' => '缺少提領碼或無法辨識身分。', 'store' => [] ];
+			return [ 'error' => '這次選店的結果資料不完整，沒有帶入門市。請重新整理頁面，再重新選擇門市。', 'store' => [] ];
 		}
 
 		$record = get_transient( self::RESULT_PREFIX . $code );
 		if ( ! is_array( $record ) ) {
-			return [ 'error' => '這張提領碼不存在或已經過期，請重新選擇門市。', 'store' => [] ];
+			return [ 'error' => '這次選店的結果不存在或已經過期，沒有帶入門市。請重新選擇門市。', 'store' => [] ];
 		}
 
 		// 🔴 先比身分再消耗。反過來的話，別人拿著 code 猜一次就能把它燒掉
 		// （即使他拿不到內容），顧客那一邊就得重選。
 		if ( ! hash_equals( (string) ( $record['principal'] ?? '' ), $principal ) ) {
-			return [ 'error' => '這張提領碼不屬於目前的購物階段。', 'store' => [] ];
+			return [ 'error' => '這次選店的結果不屬於目前這次購物，沒有帶入門市。請重新選擇門市。', 'store' => [] ];
 		}
 
 		if ( ! delete_transient( self::RESULT_PREFIX . $code ) ) {
-			return [ 'error' => '這張提領碼已經被使用過了。', 'store' => [] ];
+			return [ 'error' => '這次選店的結果已經用過或不存在，這次沒有帶入門市。請查看目前的取貨門市；沒有門市就重新選擇。', 'store' => [] ];
 		}
 
 		return [ 'error' => null, 'store' => (array) ( $record['store'] ?? [] ) ];
@@ -1212,7 +1257,7 @@ final class EcpayStoreSelector {
 <html lang="zh-TW">
 <head>
 	<meta charset="utf-8">
-	<title>ECPay Store Selected</title>
+	<title>已選擇綠界門市</title>
 	<meta name="viewport" content="width=device-width, initial-scale=1">
 	<noscript><meta http-equiv="refresh" content="0;url=<?php echo esc_attr( $checkout_url ); ?>"></noscript>
 </head>
@@ -1232,7 +1277,7 @@ final class EcpayStoreSelector {
 			?>
 <!DOCTYPE html>
 <html lang="zh-TW">
-<head><meta charset="utf-8"><title>ECPay Store Selected</title></head>
+<head><meta charset="utf-8"><title>已選擇綠界門市</title></head>
 <body>
 <script>
 try {
@@ -1257,7 +1302,7 @@ setTimeout(function () { window.close(); }, 600);
 <html lang="zh-TW">
 <head>
 	<meta charset="utf-8">
-	<title>ECPay Store Selected</title>
+	<title>已選擇綠界門市</title>
 	<meta name="viewport" content="width=device-width, initial-scale=1">
 	<noscript><meta http-equiv="refresh" content="0;url=<?php echo esc_attr( $checkout_url ); ?>"></noscript>
 </head>

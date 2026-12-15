@@ -68,6 +68,7 @@ namespace {
 	use YangSheep\YSCartEcpay\Payment\EcpayPaymentReconciler;
 
 	$root = dirname( __DIR__, 2 );
+	require_once $root . '/src/Support/EcpayAmount.php';
 	require_once $root . '/src/Api/EcpayPaymentController.php';
 	require_once $root . '/src/Payment/EcpayPaymentReconciler.php';
 
@@ -175,6 +176,30 @@ namespace {
 			&& ! array_key_exists( 'pay_no', $bank_only_query ),
 		'A5 BankCode alone never becomes pay_no'
 	);
+
+	// A6：交給核心的付款明細 payment_type 用核心的付款方式代碼（YSPaymentType 的 atm、cvs_code）。核心訂單備註
+	// 「取號成功 — 方式」「付款成功 — 方式」用它查名稱，綠界原值（例如 ATM_LAND）查不到會顯示「未知」（DEV 0.5.14 發現 3）。
+	// 只換 ATM 與超商代碼；信用卡（退款前檢查拿它和查單 PaymentType 比對）、條碼、WebATM、TWQR 照綠界原值。期望值手寫。
+	foreach ( [
+		'ATM_LAND'          => 'atm',
+		'ATM_TAISHIN'       => 'atm',
+		'ATM'               => 'atm',
+		'CVS_CVS'           => 'cvs_code',
+		'CVS_FAMILY'        => 'cvs_code',
+		'CVS'               => 'cvs_code',
+		'Credit_CreditCard' => 'Credit_CreditCard',
+		'BARCODE_BARCODE'   => 'BARCODE_BARCODE',
+		'WebATM_TAISHIN'    => 'WebATM_TAISHIN',
+		'TWQR_OPAY'         => 'TWQR_OPAY',
+	] as $wire => $want ) {
+		$from_callback = $map_callback( [ 'PaymentType' => $wire ], '' )['payment_type'] ?? null;
+		$from_query    = $map_query( [ 'PaymentType' => $wire ], '' )['payment_type'] ?? null;
+		$a6_ok = $want === $from_callback && $want === $from_query;
+		$assert( $a6_ok, 'A6 PaymentType ' . $wire . ' -> payment_type ' . $want . '（callback／query）' );
+		if ( ! $a6_ok ) {
+			echo '  got ' . var_export( $from_callback, true ) . '／' . var_export( $from_query, true ) . "\n";
+		}
+	}
 
 	echo "\noffline payment reference mapping: {$pass} PASS / {$fail} FAIL\n";
 	exit( $fail > 0 ? 1 : 0 );

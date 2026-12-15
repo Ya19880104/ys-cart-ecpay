@@ -6,6 +6,7 @@ namespace YangSheep\YSCartEcpay\Payment;
 defined( 'ABSPATH' ) || exit;
 
 use YangSheep\YSCartEcpay\Ecpg\EcpgOrderContext;
+use YangSheep\YSCartEcpay\Support\EcpayAmount;
 use YangSheep\YSCartEcpay\Support\CheckMacValue;
 use YangSheep\YSCartEcpay\Support\HttpFormClient;
 use YangSheep\YSCartEcpay\Support\ProviderMaintenanceLock;
@@ -37,27 +38,23 @@ final class EcpayPaymentClient {
 	 * @throws \InvalidArgumentException 金額非 canonical TWD 正整數，或額外欄位不合法
 	 */
 	public function build_aio_form( object $order, string $merchant_trade_no, string $choose_payment, array $extra_fields = [] ): array {
-		// 🔴 R14 reader lease：付款表單以當下 payment 憑證簽 CMV——設定 commit
+		// 🔴 reader lease：付款表單以當下 payment 憑證簽 CMV——設定 commit
 		// 期間簽出的表單可能帶著「隨後被回滾／被換掉」的 signer，顧客送回時
 		// 必失驗。lease 拿不到＝丟例外，caller 以「未送出任何付款」語意拒絕。
 		$lease = ProviderMaintenanceLock::reader_lease();
 		if ( null === $lease ) {
-			throw new \RuntimeException( '綠界設定維護中（簽章憑證變更進行中或前次變更未完成），請稍後再試。' );
+			throw new \RuntimeException( '這次沒有建立綠界付款，付款沒有送出，也沒有扣款。請重新整理頁面後再結帳，或改用其他付款方式。' );
 		}
 
 		$credentials = Settings::payment_credentials();
 		$environment = ! empty( $credentials['test_mode'] ) ? 'stage' : 'live';
 
-		$total = $order->total ?? null;
-		if ( is_string( $total ) && '' !== $total && is_numeric( $total ) ) {
-			$total = 0.0 + $total; // DB 取回可能是字串
-		}
-		if ( ! self::is_canonical_twd( $total ) ) {
+		$amount = EcpayAmount::from_core( $order->total ?? null );
+		if ( null === $amount ) {
 			throw new \InvalidArgumentException(
-				sprintf( '訂單金額必須為正整數新台幣（收到 %s），已拒絕建立付款表單。', var_export( $order->total ?? null, true ) )
+				sprintf( '訂單金額不是大於 0 的整數（新台幣，收到 %s），綠界不能收這筆款項，付款沒有送出，也沒有扣款。請改用其他付款方式。', var_export( $order->total ?? null, true ) )
 			);
 		}
-		$amount    = (int) $total;
 		$item_name = $this->clean_item_name( $order );
 
 		$fields = [
@@ -111,7 +108,7 @@ final class EcpayPaymentClient {
 		// 🔴 表單交付＝這條路徑的「送出」（顧客瀏覽器隨後 POST 給綠界）——交付前
 		// own-row fence：stalled 而被 writer 收割的 request 不得再交出舊簽章表單。
 		if ( ! ProviderMaintenanceLock::reader_fence( $lease->token ) ) {
-			throw new \RuntimeException( '綠界設定維護窗與本次付款重疊，請稍後再試。' );
+			throw new \RuntimeException( '這次沒有建立綠界付款，付款沒有送出，也沒有扣款。請重新整理頁面後再結帳，或改用其他付款方式。' );
 		}
 
 		return [
@@ -137,7 +134,7 @@ final class EcpayPaymentClient {
 	 * @return array{success:bool,data:array<string,string>|null,message:string}
 	 */
 	public function query_trade( string $merchant_trade_no ): array {
-		// 🔴 R14 reader lease（同 build_aio_form；查詢請求簽章＋回應驗章都用
+		// 🔴 reader lease（同 build_aio_form；查詢請求簽章＋回應驗章都用
 		// 當下憑證）。
 		$lease = ProviderMaintenanceLock::reader_lease();
 		if ( null === $lease ) {
@@ -145,7 +142,7 @@ final class EcpayPaymentClient {
 				'success'      => false,
 				'data'         => null,
 				'mac_verified' => false,
-				'message'      => '綠界設定維護中（簽章憑證變更進行中或前次變更未完成），本次未送出查詢，請稍後再試。',
+				'message'      => '綠界設定維護中：設定正在儲存，或上一次儲存沒有完成，這次沒有送出查詢。請到綠界設定頁確認已儲存，再重新操作一次。',
 			];
 		}
 
@@ -159,7 +156,7 @@ final class EcpayPaymentClient {
 				'success'      => false,
 				'data'         => null,
 				'mac_verified' => false,
-				'message'      => 'ECPay payment settings are incomplete.',
+				'message'      => '綠界金流設定不完整，或這張訂單沒有綠界訂單編號，這次沒有送出查詢。請到綠界設定頁核對商店代號、HashKey 和 HashIV。',
 			];
 		}
 
@@ -176,20 +173,31 @@ final class EcpayPaymentClient {
 			'sha256'
 		);
 
-		// 🔴 R14 pre-send fence。
+		// 🔴 pre-send fence。
 		if ( ! ProviderMaintenanceLock::reader_fence( $lease->token ) ) {
 			return [
 				'success'      => false,
 				'data'         => null,
 				'mac_verified' => false,
-				'message'      => '綠界設定維護窗與本次查詢重疊，本次未送出查詢，請稍後再試。',
+				'message'      => '查詢綠界時設定正在儲存，所以這次沒有送出查詢。請重新操作一次。',
 			];
 		}
 
+		$query_endpoint = Settings::payment_query_endpoint();
+		// Preserve the exact signer and destination used for this request, not a
+		// later Settings read after HTTP returned. Unknown destinations prove no environment.
+		$query_environment = match ( $query_endpoint ) {
+			'https://payment-stage.ecpay.com.tw/Cashier/QueryTradeInfo/V5' => 'stage',
+			'https://payment.ecpay.com.tw/Cashier/QueryTradeInfo/V5' => 'live',
+			default => '',
+		};
+		$query_metadata = [ 'queried' => true, 'credential_context' => [
+			'merchant_id' => (string) $credentials['merchant_id'], 'environment' => $query_environment,
+		] ];
 		$response = wp_remote_post(
-			Settings::payment_query_endpoint(),
+			$query_endpoint,
 			[
-				'timeout'     => 20,
+				'timeout'     => 30,
 				'redirection' => 0,
 				'sslverify'   => true,
 				'headers'     => [ 'Content-Type' => 'application/x-www-form-urlencoded' ],
@@ -202,8 +210,8 @@ final class EcpayPaymentClient {
 			return [
 				'success' => false,
 				'data'    => null,
-				'message' => $response->get_error_message(),
-			];
+				'message' => sprintf( '連線綠界時發生錯誤，沒有收到綠界完整的回覆。連線時的錯誤：「%s」。', $response->get_error_message() ),
+			] + $query_metadata;
 		}
 
 		$this->last_http_status = (int) wp_remote_retrieve_response_code( $response );
@@ -214,8 +222,8 @@ final class EcpayPaymentClient {
 			return [
 				'success' => false,
 				'data'    => $data,
-				'message' => 'ECPay query request failed.',
-			];
+				'message' => sprintf( '綠界回覆 HTTP %d，沒有讀到查詢結果。', $this->last_http_status ) . HttpFormClient::provider_reply( $data ),
+			] + $query_metadata;
 		}
 
 		// 🔴 0.2.16（main 合流）：QueryTradeInfo/V5 官方回應**必帶** CheckMacValue——
@@ -228,8 +236,8 @@ final class EcpayPaymentClient {
 				'success'      => false,
 				'data'         => $data,
 				'mac_verified' => false,
-				'message'      => 'Invalid ECPay query CheckMacValue.',
-			];
+				'message'      => '綠界的回覆沒有檢查碼（CheckMacValue），或檢查碼核對不符，這次查詢結果沒有採用。' . HttpFormClient::provider_reply( $data ),
+			] + $query_metadata;
 		}
 
 		// 🔴 0.2.16（main 合流）：回應身分綁定——MerchantID／MerchantTradeNo 必須
@@ -238,7 +246,7 @@ final class EcpayPaymentClient {
 		$returned_trade_no    = (string) ( $data['MerchantTradeNo'] ?? '' );
 		$trade_status         = (string) ( $data['TradeStatus'] ?? '' );
 		$provider_trade_no    = (string) ( $data['TradeNo'] ?? '' );
-		$trade_amount         = (string) ( $data['TradeAmt'] ?? '' );
+		$trade_amount         = EcpayAmount::from_wire( $data['TradeAmt'] ?? null );
 
 		if ( '' === $returned_merchant_id
 			|| ! hash_equals( $credentials['merchant_id'], $returned_merchant_id )
@@ -249,20 +257,17 @@ final class EcpayPaymentClient {
 				'success'      => false,
 				'data'         => $data,
 				'mac_verified' => true,
-				'message'      => 'ECPay query response identity is invalid.',
-			];
+				'message'      => '綠界回覆的商店代號或訂單編號和這次查詢不符，或沒有付款狀態，這次查詢結果沒有採用。' . HttpFormClient::provider_reply( $data ),
+			] + $query_metadata;
 		}
 
-		if ( '1' === $trade_status
-			&& ( '' === $provider_trade_no
-				|| ! ctype_digit( $trade_amount )
-				|| (int) $trade_amount <= 0 ) ) {
+		if ( '1' === $trade_status && ( '' === $provider_trade_no || null === $trade_amount ) ) {
 			return [
 				'success'      => false,
 				'data'         => $data,
 				'mac_verified' => true,
-				'message'      => 'ECPay paid query response is incomplete.',
-			];
+				'message'      => '綠界回覆這筆交易已付款，但沒有附可以使用的交易編號或金額，這次查詢結果沒有採用。',
+			] + $query_metadata;
 		}
 
 		return [
@@ -270,7 +275,7 @@ final class EcpayPaymentClient {
 			'data'         => $data,
 			'mac_verified' => true,
 			'message'      => '',
-		];
+		] + $query_metadata;
 	}
 
 	/**
@@ -292,16 +297,16 @@ final class EcpayPaymentClient {
 	 *               state ∈ authorized|to_close|closed|unknown
 	 */
 	public function query_credit_close_status( string $gwsr, int $amount ): array {
-		// 🔴 R14/0.2.16 reader lease：關帳查詢同樣以當下 payment 憑證簽 CMV，
+		// 🔴 v0.2.16 reader lease：關帳查詢同樣以當下 payment 憑證簽 CMV，
 		// 且其結果是退款 action 仲裁的依據——不得在設定 commit 窗口內出網。
 		$lease = ProviderMaintenanceLock::reader_lease();
 		if ( null === $lease ) {
-			return [ 'success' => false, 'state' => 'unknown', 'raw' => null, 'message' => '綠界設定維護中（簽章憑證變更進行中或前次變更未完成），本次未送出查詢，請稍後再試。' ];
+			return [ 'success' => false, 'state' => 'unknown', 'raw' => null, 'message' => '綠界設定維護中：設定正在儲存，或上一次儲存沒有完成，這次沒有送出查詢。請到綠界設定頁確認已儲存，再重新操作一次。' ];
 		}
 
 		$credentials = Settings::payment_credentials();
 		if ( '' === $credentials['merchant_id'] || '' === $credentials['hash_key'] || '' === $credentials['hash_iv'] ) {
-			return [ 'success' => false, 'state' => 'unknown', 'raw' => null, 'message' => 'ECPay payment settings are incomplete.' ];
+			return [ 'success' => false, 'state' => 'unknown', 'raw' => null, 'message' => '綠界金流設定不完整，這次沒有送出查詢。請到綠界設定頁核對商店代號、HashKey 和 HashIV。' ];
 		}
 
 		// CreditCheckCode 是信用卡明細查詢的商家檢查碼，非一般收款必填設定。
@@ -310,7 +315,7 @@ final class EcpayPaymentClient {
 			return [ 'success' => false, 'state' => 'unknown', 'raw' => null, 'message' => '本站信用卡退款查詢尚未設定商家檢查碼；可在綠界設定的「信用卡退款進階設定」填入，或至綠界後台處理退款。一般收款不受影響。' ];
 		}
 		if ( '' === $gwsr || $amount <= 0 ) {
-			return [ 'success' => false, 'state' => 'unknown', 'raw' => null, 'message' => '缺少授權單號（gwsr）或金額，無法查詢關帳狀態。' ];
+			return [ 'success' => false, 'state' => 'unknown', 'raw' => null, 'message' => '這筆交易沒有授權單號（gwsr）或金額，這次沒有送出查詢。' ];
 		}
 
 		$fields = [
@@ -321,15 +326,15 @@ final class EcpayPaymentClient {
 		];
 		$fields['CheckMacValue'] = CheckMacValue::generate( $fields, $credentials['hash_key'], $credentials['hash_iv'], 'sha256' );
 
-		// 🔴 R14 pre-send fence。
+		// 🔴 pre-send fence。
 		if ( ! ProviderMaintenanceLock::reader_fence( $lease->token ) ) {
-			return [ 'success' => false, 'state' => 'unknown', 'raw' => null, 'message' => '綠界設定維護窗與本次查詢重疊，本次未送出查詢，請稍後再試。' ];
+			return [ 'success' => false, 'state' => 'unknown', 'raw' => null, 'message' => '查詢綠界時設定正在儲存，所以這次沒有送出查詢。請重新操作一次。' ];
 		}
 
 		$response = wp_remote_post(
 			Settings::payment_credit_query_endpoint(),
 			[
-				'timeout'     => 20,
+				'timeout'     => 30,
 				'redirection' => 0,
 				'sslverify'   => true,
 				'headers'     => [ 'Content-Type' => 'application/x-www-form-urlencoded' ],
@@ -339,26 +344,23 @@ final class EcpayPaymentClient {
 
 		if ( is_wp_error( $response ) ) {
 			$this->last_http_status = 0;
-			return [ 'success' => false, 'state' => 'unknown', 'raw' => null, 'message' => $response->get_error_message() ];
+			return [ 'success' => false, 'state' => 'unknown', 'raw' => null, 'message' => sprintf( '連線綠界時發生錯誤，沒有收到綠界完整的回覆。連線時的錯誤：「%s」。', $response->get_error_message() ) ];
 		}
 
 		$this->last_http_status = (int) wp_remote_retrieve_response_code( $response );
 		$raw  = (string) wp_remote_retrieve_body( $response );
 		$data = json_decode( $raw, true );
 		if ( $this->last_http_status < 200 || $this->last_http_status >= 300 || ! is_array( $data ) ) {
-			return [ 'success' => false, 'state' => 'unknown', 'raw' => null, 'message' => 'ECPay credit query failed.' ];
+			return [ 'success' => false, 'state' => 'unknown', 'raw' => null, 'message' => sprintf( '綠界回覆 HTTP %d，沒有讀到關帳資料。', $this->last_http_status ) . ( is_array( $data ) ? HttpFormClient::provider_reply( $data ) : '' ) ];
 		}
 
 		$rtn_value = is_array( $data['RtnValue'] ?? null ) ? $data['RtnValue'] : [];
 		$rtn_msg   = $data['RtnMsg'] ?? null;
 		$trade_id  = $rtn_value['TradeID'] ?? null;
-		$raw_amount = $rtn_value['amount'] ?? null;
+		$reported_amount = EcpayAmount::from_wire( $rtn_value['amount'] ?? null );
 
 		$trade_id_text = is_int( $trade_id ) || is_string( $trade_id )
 			? (string) $trade_id
-			: '';
-		$amount_text = is_int( $raw_amount ) || is_string( $raw_amount )
-			? (string) $raw_amount
 			: '';
 
 		// QueryTrade/V2 decides which irreversible DoAction plan is allowed. A
@@ -368,13 +370,14 @@ final class EcpayPaymentClient {
 			|| '' !== $rtn_msg
 			|| '' === $trade_id_text
 			|| ! hash_equals( $gwsr, $trade_id_text )
-			|| ! ctype_digit( $amount_text )
-			|| (string) $amount !== $amount_text ) {
+			|| $amount !== $reported_amount ) {
 			return [
 				'success' => false,
 				'state'   => 'unknown',
 				'raw'     => $data,
-				'message' => 'ECPay credit query response identity is invalid.',
+				'message' => is_string( $rtn_msg ) && '' !== $rtn_msg
+					? '綠界回報這次關帳查詢沒有成功。' . HttpFormClient::provider_reply( $data )
+					: '綠界回覆的關帳資料不完整，或授權單號、金額和這筆交易不符，這次查詢結果沒有採用。',
 			];
 		}
 
@@ -387,11 +390,22 @@ final class EcpayPaymentClient {
 			if ( ! is_array( $row ) ) {
 				continue;
 			}
-			$row_amount = (float) ( $row['amount'] ?? 0 );
+			$row_value  = $row['amount'] ?? null;
 			$row_status = (string) ( $row['status'] ?? '' );
-			if ( $row_amount > 0 && '' !== $row_status ) {
-				$status_text = $row_status; // 迭代到最後一筆正金額紀錄
+			// 0 與負金額紀錄（佔位、退刷）照規則略過，但只認格式明確的整數拼法。
+			if ( '' === $row_status || EcpayAmount::is_wire_non_positive( $row_value ) ) {
+				continue;
 			}
+			// 格式不明的貨幣紀錄不能降回較早的狀態，否則可能選錯不可逆的退款動作。
+			if ( null === EcpayAmount::from_wire( $row_value ) ) {
+				return [
+					'success' => false,
+					'state'   => 'unknown',
+					'raw'     => $data,
+					'message' => '綠界回覆的關帳明細裡有一筆金額格式不對，這次查詢結果沒有採用。',
+				];
+			}
+			$status_text = $row_status; // 迭代到最後一筆正金額紀錄
 		}
 		if ( '' === $status_text ) {
 			$status_text = (string) ( $rtn_value['status'] ?? '' );
@@ -404,12 +418,13 @@ final class EcpayPaymentClient {
 			'操作取消' => 'cancelled', // 前次操作已取消 → 可執行 N（放棄請款）
 		];
 		$state = $state_map[ $status_text ] ?? 'unknown';
+		$unmapped = '' === $status_text ? '綠界的回覆裡沒有關帳狀態。' : sprintf( '綠界回覆的關帳狀態是「%s」，本站沒有對應的退款方式。', $status_text );
 
 		return [
 			'success' => 'unknown' !== $state,
 			'state'   => $state,
 			'raw'     => $data,
-			'message' => 'unknown' === $state ? "未映射的關帳狀態：{$status_text}" : '',
+			'message' => 'unknown' === $state ? $unmapped : '',
 		];
 	}
 
@@ -441,7 +456,7 @@ final class EcpayPaymentClient {
 	 * @return array{success:bool, indeterminate:bool, data:?array, message:string}
 	 */
 	public function do_action_refund( string $merchant_trade_no, string $trade_no, float $amount, string $action = 'R' ): array {
-		// 🔴 R14/0.2.16 reader lease：退刷是**不可逆出網動作**，簽章憑證絕不可在
+		// 🔴 v0.2.16 reader lease：退刷是**不可逆出網動作**，簽章憑證絕不可在
 		// 設定 commit 窗口內讀取。lease 拿不到＝本次未送出（非 indeterminate）。
 		$lease = ProviderMaintenanceLock::reader_lease();
 		if ( null === $lease ) {
@@ -449,7 +464,7 @@ final class EcpayPaymentClient {
 				'success' => false,
 				'indeterminate' => false,
 				'data'    => null,
-				'message' => '綠界設定維護中（簽章憑證變更進行中或前次變更未完成），本次未送出退刷，請稍後再試。',
+				'message' => '綠界設定維護中：設定正在儲存，或上一次儲存沒有完成，這一步沒有送到綠界。請到綠界設定頁確認已儲存，再看這張訂單的退款紀錄。',
 			];
 		}
 
@@ -459,7 +474,7 @@ final class EcpayPaymentClient {
 				'success' => false,
 				'indeterminate' => false,
 				'data'    => null,
-				'message' => 'ECPay payment settings are incomplete.',
+				'message' => '綠界金流設定不完整，這一步沒有送到綠界。請到綠界設定頁核對商店代號、HashKey 和 HashIV，再看這張訂單的退款紀錄。',
 			];
 		}
 
@@ -469,7 +484,7 @@ final class EcpayPaymentClient {
 				'success' => false,
 				'indeterminate' => false,
 				'data'    => null,
-				'message' => '不支援的 DoAction 動作（僅允許 R／N／E）。',
+				'message' => '退款動作只能是 R、N 或 E，這一步沒有送到綠界。請重新整理頁面，看過這張訂單的退款紀錄。',
 			];
 		}
 		if ( '' === $merchant_trade_no || '' === $trade_no ) {
@@ -477,21 +492,21 @@ final class EcpayPaymentClient {
 				'success' => false,
 				'indeterminate' => false,
 				'data'    => null,
-				'message' => '缺少綠界交易識別碼（MerchantTradeNo / TradeNo），無法退刷。',
+				'message' => '這筆退款沒有綠界訂單編號或綠界交易編號，這一步沒有送到綠界。請重新整理頁面，看過這張訂單的退款紀錄。',
 			];
 		}
 		// v0.3.0：canonical TWD 整數契約。先前 `(int) round( $amount )` 會把 100.4 靜默
 		// 變成 100、100.5 變成 101——送出去的金額與呼叫端要求的**不是同一個數字**，而
 		// 這是一筆不可逆的金流動作。任何非整數一律在送出前拒絕，不四捨五入。
-		if ( ! self::is_canonical_twd( $amount ) ) {
+		$total_amount = EcpayAmount::from_core( $amount );
+		if ( null === $total_amount ) {
 			return [
 				'success' => false,
 				'indeterminate' => false,
 				'data'    => null,
-				'message' => sprintf( '退刷金額必須為正整數新台幣（收到 %s），已拒絕送出。', var_export( $amount, true ) ),
+				'message' => sprintf( '退款金額不是大於 0 的整數（收到 %s），這一步沒有送到綠界。請重新整理頁面，看過這張訂單的退款紀錄。', var_export( $amount, true ) ),
 			];
 		}
-		$total_amount = (int) $amount;
 
 		$fields = [
 			'MerchantID'      => $credentials['merchant_id'],
@@ -508,20 +523,20 @@ final class EcpayPaymentClient {
 			'sha256'
 		);
 
-		// 🔴 R14 pre-send fence：被 writer 收割的 request 不得把舊簽章的退刷送出網。
+		// 🔴 pre-send fence：被 writer 收割的 request 不得把舊簽章的退刷送出網。
 		if ( ! ProviderMaintenanceLock::reader_fence( $lease->token ) ) {
 			return [
 				'success' => false,
 				'indeterminate' => false,
 				'data'    => null,
-				'message' => '綠界設定維護窗與本次退刷重疊，本次未送出，請稍後再試。',
+				'message' => '送出退刷時綠界設定正在儲存，所以這一步沒有送到綠界。請重新整理頁面，看過這張訂單的退款紀錄。',
 			];
 		}
 
 		$response = wp_remote_post(
 			Settings::payment_do_action_endpoint(),
 			[
-				'timeout'     => 20,
+				'timeout'     => 30,
 				'redirection' => 0,
 				'sslverify'   => true,
 				'headers'     => [ 'Content-Type' => 'application/x-www-form-urlencoded' ],
@@ -536,7 +551,7 @@ final class EcpayPaymentClient {
 				'success' => false,
 				'indeterminate' => true,
 				'data'    => null,
-				'message' => $response->get_error_message(),
+				'message' => sprintf( '連線綠界時發生錯誤，沒有收到綠界完整的回覆。連線時的錯誤：「%s」。', $response->get_error_message() ),
 			];
 		}
 
@@ -550,7 +565,7 @@ final class EcpayPaymentClient {
 				'success' => false,
 				'indeterminate' => true,
 				'data'    => $data,
-				'message' => 'ECPay DoAction request failed.',
+				'message' => sprintf( '綠界回覆 HTTP %d，沒有讀到退款結果。', $this->last_http_status ) . HttpFormClient::provider_reply( $data ),
 			];
 		}
 
@@ -560,7 +575,7 @@ final class EcpayPaymentClient {
 				'success' => false,
 				'indeterminate' => true,
 				'data'    => $data,
-				'message' => 'ECPay DoAction 回應無法解析（無 RtnCode）。',
+				'message' => '綠界的回覆裡沒有結果代碼（RtnCode），沒有讀到退款結果。' . HttpFormClient::provider_reply( $data ),
 			];
 		}
 
@@ -580,7 +595,7 @@ final class EcpayPaymentClient {
 				'success'       => false,
 				'indeterminate' => true,
 				'data'          => $data,
-				'message'       => 'ECPay DoAction response identity is invalid.',
+				'message'       => '綠界回覆的商店代號、訂單編號或交易編號空白，或和這筆退款不符，這份回覆沒有採用。' . HttpFormClient::provider_reply( $data ),
 			];
 		}
 
@@ -590,7 +605,7 @@ final class EcpayPaymentClient {
 				'success' => false,
 				'indeterminate' => false,
 				'data'    => $data,
-				'message' => (string) ( $data['RtnMsg'] ?? 'ECPay 退刷失敗（未知原因）。' ),
+				'message' => (string) ( $data['RtnMsg'] ?? '綠界沒有附上原因。' ),
 			];
 		}
 
@@ -607,25 +622,12 @@ final class EcpayPaymentClient {
 	 *
 	 * 綠界信用卡的 TotalAmount 只接受整數新台幣。float 在此是「呼叫端表達整數的載體」，
 	 * 不是可四捨五入的近似值——100.4 與 100.5 是呼叫端算錯了，不是我們該替它決定要送
-	 * 100 還是 101。`0.1 + 0.2` 這類二進位浮點誤差同樣落在拒絕範圍內（1e-9 容差）。
+	 * 100 還是 101。非整數一律拒絕。
 	 *
 	 * @param float|int $amount
 	 */
 	public static function is_canonical_twd( $amount ): bool {
-		if ( is_int( $amount ) ) {
-			return $amount > 0;
-		}
-		if ( ! is_float( $amount ) || ! is_finite( $amount ) ) {
-			return false;
-		}
-		if ( $amount <= 0 ) {
-			return false;
-		}
-		if ( $amount > (float) PHP_INT_MAX ) {
-			return false;
-		}
-
-		return abs( $amount - round( $amount ) ) < 1e-9;
+		return ( is_int( $amount ) || is_float( $amount ) ) && null !== EcpayAmount::from_core( $amount );
 	}
 
 	private function clean_item_name( object $order ): string {

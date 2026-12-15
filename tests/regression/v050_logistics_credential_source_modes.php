@@ -139,6 +139,38 @@ $GLOBALS['v050_settings']['ys_ec_ecpay_logistics_reuse_payment'] = '1';
 foreach ( [ 'b2c', 'home', 'c2c' ] as $channel ) {
 	v050_check( 'absent mode preserves old payment reuse: ' . $channel, v050_tuple( Settings::logistics_credentials_for_channel( $channel ), 'PAY-MID', 'PAY-KEY', 'PAY-IV', false ) );
 }
+
+// O-2（主控裁定，比照付款 D-0822）：物流通知路由只在「任一物流憑證已設」時註冊。
+// 判準＝B2C、C2C 兩個 channel 任一解析出完整憑證（宅配依選擇器落在這兩組之一）；期望值手寫。
+$v050_any = static function (): ?bool {
+	return method_exists( Settings::class, 'has_any_logistics_credentials' ) ? Settings::has_any_logistics_credentials() : null;
+};
+$v050_clear = static function ( array $families ): array {
+	$out = [];
+	foreach ( $families as $family ) {
+		foreach ( [ 'merchant_id', 'hash_key', 'hash_iv' ] as $field ) {
+			$out[ "ys_ec_ecpay_logistics_{$family}_{$field}" ] = '';
+		}
+	}
+	return $out;
+};
+v050_reset();
+v050_check( 'N1 both separate logistics groups complete → notify route has credentials', true === $v050_any() );
+v050_reset( $v050_clear( [ 'c2c' ] ) );
+v050_check( 'N2 only the B2C/home group complete → has credentials', true === $v050_any() );
+v050_reset( $v050_clear( [ 'b2c_home' ] ) );
+v050_check( 'N3 only the C2C group complete → has credentials', true === $v050_any() );
+v050_reset( [ $b2c_source => 'payment', $c2c_source => 'disabled' ] + $v050_clear( [ 'b2c_home', 'c2c' ] ) );
+v050_check( 'N4 B2C explicitly shares the payment tuple, C2C disabled → has credentials', true === $v050_any() );
+v050_reset( [ $b2c_source => 'disabled', $c2c_source => 'disabled' ] );
+v050_check( 'N5 both families disabled (hidden tuples ignored) → no credentials', false === $v050_any() );
+$GLOBALS['v050_settings'] = [];
+v050_check( 'N6 nothing saved at all → no credentials', false === $v050_any() );
+v050_reset( [ 'ys_ec_ecpay_logistics_c2c_merchant_id' => 'B2C-MID', 'ys_ec_ecpay_logistics_c2c_hash_key' => 'enc:B2C-KEY', 'ys_ec_ecpay_logistics_c2c_hash_iv' => 'enc:B2C-IV' ] );
+v050_check( 'N7 absent mode with the same tuple in both groups (refused for signing) → no credentials', false === $v050_any() );
+v050_reset( [ $b2c_source => 'separate', $c2c_source => 'separate' ] );
+$GLOBALS['wpdb']->read_error = true;
+v050_check( 'N8 source-mode read unavailable → no credentials (no unverifiable route; ECPay resends)', false === $v050_any() );
 echo "RESULT: {$pass} pass / {$fail} fail\n";
 exit( $fail > 0 ? 1 : 0 );
 }

@@ -335,7 +335,7 @@ namespace {
         true === ($r['success'] ?? false)
         && 0 === EcpayPaymentClient::do_action_count()
         && 'ECPAY-REPLAY' === ($r['transaction_id'] ?? '')
-        && str_contains((string) ($r['message'] ?? ''), '冪等重放'),
+        && str_contains((string) ($r['message'] ?? ''), '先前已經完成'),
         '(d) done + 完整證據 → 冪等重放，回報 response_trade_no，不再送金流'
     );
 
@@ -401,7 +401,7 @@ namespace {
     $assert(
         false === ($r['success'] ?? true)
         && 0 === EcpayPaymentClient::do_action_count()
-        && str_contains((string) ($r['message'] ?? ''), '指紋'),
+        && str_contains((string) ($r['message'] ?? ''), '先前已經有一筆紀錄'),
         '(e) fingerprint 不符 → 拒絕且不送金流（防 request_id 撞號回報假成功）'
     );
 
@@ -639,6 +639,55 @@ namespace {
     $assert(
         false === ($r['success'] ?? true) && 0 === EcpayPaymentClient::do_action_count(),
         '(t) PaymentType 各來源不一致 → 拒絕（無法證明是一般信用卡）'
+    );
+
+    // (u) 給店家看的說明：綠界明確拒絕時附綠界原文並註明是綠界回覆的內容；送出前就停時不說成綠界拒絕；沒有收到結果時請店家不要再退一次。
+    $refund_message = static function (array $result) use (&$gw, $seed): array {
+        $seed();
+        EcpayPaymentClient::$do_action_results = [$result];
+        return $gw->process_refund(7, 1000.0, '', ['refund_request_id' => 'req-1']);
+    };
+
+    $r = $refund_message(['success' => false, 'indeterminate' => false, 'data' => ['RtnCode' => '10100228', 'RtnMsg' => '<b>額度不足</b>'], 'message' => '<b>額度不足</b>']);
+    $assert(
+        'rejected_terminal' === ($r['outcome'] ?? '')
+        && '綠界沒有接受這次退款（動作 R，RtnCode 10100228）。綠界回覆的內容：「額度不足」。請到綠界後台核對這筆交易後再操作一次，或直接在綠界後台處理退款。' === ($r['message'] ?? ''),
+        '(u) 綠界拒絕且有原因 → 附綠界原文（去掉標籤）並註明是綠界回覆的內容'
+    );
+    $assert(
+        '<b>額度不足</b>' === ($ledger($wpdb)['req-1']['rtn_msg'] ?? null) && '' === ($ledger($wpdb)['req-1']['note'] ?? null),
+        '(u1) [修前紅] 綠界有附原因 → 帳本的 rtn_msg 是綠界原文，note 不重複寫'
+    );
+
+    $r = $refund_message(['success' => false, 'indeterminate' => false, 'data' => ['RtnCode' => '10100228'], 'message' => '綠界沒有附上原因。']);
+    $assert(
+        'rejected_terminal' === ($r['outcome'] ?? '')
+        && '綠界沒有接受這次退款（動作 R，RtnCode 10100228）。綠界沒有附上原因。請到綠界後台核對這筆交易後再操作一次，或直接在綠界後台處理退款。' === ($r['message'] ?? ''),
+        '(u2) 綠界拒絕但沒有原因 → 本站的說明不得標成綠界回覆的內容'
+    );
+    $assert(
+        '' === ($ledger($wpdb)['req-1']['rtn_msg'] ?? null) && '綠界沒有附上原因。' === ($ledger($wpdb)['req-1']['note'] ?? null),
+        '(u2b) [修前紅] 綠界沒有附原因 → 帳本的 rtn_msg 留空，本站的說明放 note'
+    );
+
+    $r = $refund_message(['success' => false, 'indeterminate' => false, 'data' => null, 'message' => '綠界金流設定不完整，這一步沒有送到綠界。']);
+    $assert(
+        'rejected_terminal' === ($r['outcome'] ?? '')
+        && '這次沒有送出退款（動作 R）。綠界金流設定不完整，這一步沒有送到綠界。' === ($r['message'] ?? ''),
+        '(u3) 送出前就停 → 寫明沒有送出，不說成綠界拒絕'
+    );
+    $assert(
+        '' === ($ledger($wpdb)['req-1']['rtn_msg'] ?? null) && '綠界金流設定不完整，這一步沒有送到綠界。' === ($ledger($wpdb)['req-1']['note'] ?? null),
+        '(u3b) [修前紅] 沒有綠界回覆 → 帳本的 rtn_msg 留空，本站的說明放 note'
+    );
+
+    $r = $refund_message(['success' => false, 'indeterminate' => true, 'data' => null, 'message' => '連線綠界時發生錯誤，沒有收到綠界完整的回覆。']);
+    $assert(
+        'indeterminate' === ($r['outcome'] ?? '')
+        && str_starts_with((string) ($r['message'] ?? ''), '向綠界送出退款要求時，沒有收到可以採用的結果，請不要再退一次。')
+        && str_ends_with((string) ($r['message'] ?? ''), '連線綠界時發生錯誤，沒有收到綠界完整的回覆。')
+        && ! str_contains((string) ($r['message'] ?? ''), '沒有送出退款'),
+        '(u4) 沒有收到退款結果 → 先請店家不要再退一次，細節放後面，不寫成沒有送出'
     );
 
     // (k) 契約：仲裁必須在 CAS closure 內，且不得殘留舊的「先檢查後寫入」

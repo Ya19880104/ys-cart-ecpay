@@ -2,7 +2,7 @@
 /**
  * 綠界門市目錄 —— 門市名稱與地址的 canonical 來源
  *
- * 🔴 為什麼需要它（CODEX #3W C6／E）：
+ * 🔴 為什麼需要它：
  *
  * 電子地圖的回呼是**瀏覽器**帶回來的，`CVSStoreName` 與 `CVSAddress` 因此是
  * 使用者可控的字串。舊版直接把它們寫進訂單，於是「門市代號對、名稱地址被改掉」
@@ -124,7 +124,7 @@ final class EcpayStoreDirectory {
 			return 0;
 		}
 
-		// 🔴 R14 reader lease：門市清單請求以當下憑證簽章——設定 commit 期間
+		// 🔴 reader lease：門市清單請求以當下憑證簽章——設定 commit 期間
 		// 不出網（回 0＝既有「查不到」語意，下次排程重試）。
 		$lease = ProviderMaintenanceLock::reader_lease();
 		if ( null === $lease ) {
@@ -141,7 +141,7 @@ final class EcpayStoreDirectory {
 		}
 
 		// 🔴 官方契約要求 `CheckMacValue`（developers.ecpay.com.tw/47496）。
-		// v0.2.13 第一版漏簽——stage G1 之所以成功，是測試腳本自己簽的；
+		// v0.2.13 第一版漏簽——綠界測試環境實測之所以成功，是測試腳本自己簽的；
 		// production 沒簽的話正式環境會直接被打回。
 		$fields = [
 			'MerchantID' => $credentials['merchant_id'],
@@ -177,7 +177,7 @@ final class EcpayStoreDirectory {
 
 		// 🔴 讀回來**逐位比對**確認快取真的落了。`set_transient()` 的回傳值不可靠
 		// （值相同時 `update_option()` 回 false）；而只比筆數會被「舊快取剛好
-		// 同筆數」騙過（CODEX 二審 blocker #2）——寫入失敗＋殘留三筆舊門市＝
+		// 同筆數」騙過——寫入失敗＋殘留三筆舊門市＝
 		// count 相等，refresh 卻回報成功，舊門市繼續被當 canonical。
 		$stored = get_transient( $cache_key );
 		if ( $stored !== $parsed ) {
@@ -202,7 +202,7 @@ final class EcpayStoreDirectory {
 	public const CRON_HOOK = 'ys_ec_ecpay_refresh_store_directory';
 
 	/**
-	 * 未命中補抓的單發事件用**獨立的** hook（CODEX 二審 blocker #1）：
+	 * 未命中補抓的單發事件用**獨立的** hook：
 	 * 與 twicedaily 共用 CRON_HOOK 時，`wp_next_scheduled()` 永遠命中週期事件，
 	 * 單發因此一次都排不進去——「60 秒補抓」實際不存在，未命中要等最多 12 小時。
 	 */
@@ -360,7 +360,7 @@ final class EcpayStoreDirectory {
 			}
 		}
 
-		// 🔴 真實形狀（stage 實測 2026-08-13，evidence-stage-2/G1-storelist.json）是
+		// 🔴 真實形狀（綠界測試環境實測，2026-08-13）是
 		// **兩層巢狀**：`StoreList[]` 的每個元素是 `{CvsType, StoreInfo:[門市…]}`，
 		// 門市列在 `StoreInfo` 裡面。v0.2.12 把群組元素直接當門市列，找不到
 		// `StoreId` → 解出空陣列 → 所有選店永遠 unverified。

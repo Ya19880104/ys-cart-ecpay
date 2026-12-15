@@ -289,7 +289,7 @@ namespace {
     $r = $refund();
     $assert(
         empty($r['success']) && 0 === EcpayPaymentClient::do_action_count()
-        && str_contains((string) ($r['message'] ?? ''), '已核定完成'),
+        && str_contains((string) ($r['message'] ?? ''), '記為處理完成'),
         '(a2) finalized=true → 拒絕，且一次金流都不送'
     );
 
@@ -297,7 +297,7 @@ namespace {
     $r = $refund();
     $assert(
         empty($r['success']) && 0 === EcpayPaymentClient::do_action_count()
-        && str_contains((string) ($r['message'] ?? ''), '無法解讀'),
+        && str_contains((string) ($r['message'] ?? ''), '欄位格式不對'),
         '(a3) 🔴 record_only="no" 無法解讀 → fail-closed（舊版 truthiness 會把它當成 true 或 false，兩種都是猜）'
     );
 

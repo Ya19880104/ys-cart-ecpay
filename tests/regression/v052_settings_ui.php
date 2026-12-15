@@ -124,8 +124,8 @@ $allBlank = true;
 foreach ($xp->query('//input[@type="password"]') as $password) { $allBlank = $allBlank && $password->getAttribute('value') === ''; }
 check('all saved secrets stay blank', $allBlank && $xp->query('//input[@type="password"]')->length === 7);
 check('synthetic merchant ID safely round trips', first($xp, '//input[@name="ys_ec_ecpay_payment_merchant_id"]')?->getAttribute('value') === 'fixture-"<&payment');
-check('DB rollback error is not shadowed by obsolete duplicate', str_contains(dom(render_settings('disabled', 'disabled', 'api', 'signer_gate_rollback_failed'))->document->textContent, '設定寫入失敗且還原未完全成功'));
-check('DB read error remains', str_contains(dom(render_settings('disabled', 'disabled', 'api', 'settings_state_read_failed'))->document->textContent, '資料庫查詢失敗'));
+check('DB rollback error is not shadowed by obsolete duplicate', str_contains(dom(render_settings('disabled', 'disabled', 'api', 'signer_gate_rollback_failed'))->document->textContent, '也沒有全部還原成儲存前的內容'));
+check('DB read error remains', str_contains(dom(render_settings('disabled', 'disabled', 'api', 'settings_state_read_failed'))->document->textContent, '這次沒有讀到目前的綠界設定，所以沒有儲存'));
 check('invalid source choice rejection is visible', str_contains(dom(render_settings('disabled', 'disabled', 'api', 'invalid_logistics_source'))->document->textContent, '物流設定選項無效，請重新選擇後儲存。設定未變更。'));
 $payment = dom(render_settings('disabled', 'disabled', 'payment'));
 $shipping = dom(render_settings('disabled', 'disabled', 'shipping'));

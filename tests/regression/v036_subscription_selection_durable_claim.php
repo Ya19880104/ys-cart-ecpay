@@ -329,6 +329,8 @@ namespace {
 	use YangSheep\YSCartEcpay\Shipping\Ecpay\EcpayStoreSelector;
 
 	$root = dirname( __DIR__, 2 );
+	require_once $root . '/tests/fixtures/core_shipping_real_pair.php';
+	ys_ecpay_fixture_require_real_shipping_pair( $root );
 	require_once $root . '/src/Support/CartScope.php';
 	$store_path = $root . '/src/Shipping/Ecpay/EcpaySubscriptionSelectionStore.php';
 	$store_ready = is_file( $store_path );

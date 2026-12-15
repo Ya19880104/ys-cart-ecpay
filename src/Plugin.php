@@ -9,8 +9,10 @@ use YangSheep\Ecommerce\Api\Storefront\YSRequestParser;
 use YangSheep\Ecommerce\Api\Storefront\YSRestAuth;
 use YangSheep\Ecommerce\Api\Storefront\YSRestResponder;
 use YangSheep\Ecommerce\Gateways\YSGatewayRegistry;
+use YangSheep\Ecommerce\Models\YSOrder;
 use YangSheep\Ecommerce\Models\YSSubscription;
 use YangSheep\Ecommerce\Security\YSInboundPermission;
+use YangSheep\YSCartEcpay\Support\InboundVerification;
 use YangSheep\Ecommerce\Security\YSRateLimiter;
 use YangSheep\Ecommerce\Services\Storefront\YSSubscriptionFulfillmentOptionsService;
 use YangSheep\Ecommerce\Shipping\YSShippingRegistry;
@@ -57,37 +59,19 @@ final class Plugin {
 	private const RESULT_CODE_PATTERN = '/^[A-Za-z0-9]{32}$/D';
 
 	/**
-	 * 付款回呼路由要不要註冊，看的是「有沒有任何一個付款方式開著」。
-	 *
-	 * 🔴 v0.5.0 前這裡只列 0.4.0 之前的四個方式：只開 WebATM／分期／站內付時，
-	 * 付款通知路由根本不會註冊——綠界回呼打到 404，訂單永遠停在待付款。
-	 * 現在與型錄同集合（tests/regression/v057 釘住兩邊相等）。
-	 */
-	private const REGISTERED_GATEWAY_IDS = [
-		'ys_ec_ecpay_credit',
-		'ys_ec_ecpay_atm',
-		'ys_ec_ecpay_webatm',
-		'ys_ec_ecpay_cvs',
-		'ys_ec_ecpay_barcode',
-		'ys_ec_ecpay_credit_installment',
-		'ys_ec_ecpay_unionpay',
-		'ys_ec_ecpay_applepay',
-		'ys_ec_ecpay_twqr',
-		'ys_ec_ecpay_weixin',
-		'ys_ec_ecpay_bnpl',
-		'ys_ec_ecpay_ecpg_credit',
-	];
-
-	/**
 	 * 核心是否具備本外掛需要的版本與能力
 	 *
 	 * 三件事都要成立才放行：
-	 *   1. 核心版本 >= YS_CART_ECPAY_REQUIRES_CORE
+	 *   1. 核心版本 >= YS_CART_ECPAY_RUNTIME_MIN_CORE
 	 *   2. 物流落盤契約與建單授權的類別存在（能力）
 	 *   3. 物流 schema 真的就位（欄位、索引、建單嘗試表的唯一鍵）
 	 *
 	 * 🔴 第 3 點是實查資料庫，成本不低，因此以核心版本為 key 做快取——核心一升版
 	 * key 就換，不會拿著舊答案放行。
+	 *
+	 * 本外掛要求搭配的核心是 YS_CART_ECPAY_REQUIRES_CORE；裝在比它舊、但能安全收款與建物流單的核心時
+	 * 不停用，只少了放掉舊物流單直接重建的功能，綠界設定頁會寫出要更新到哪一版
+	 * （{@see \YangSheep\YSCartEcpay\Support\CoreShippingContract::upgrade_notice()}）。
 	 *
 	 * @return array{met:bool,reason:string,message:string}
 	 */
@@ -96,18 +80,18 @@ final class Plugin {
 			return [
 				'met'     => false,
 				'reason'  => 'core_missing',
-				'message' => '找不到 YS CART 核心，綠界的金流與物流功能未載入。',
+				'message' => '找不到 YS CART，綠界的金流和物流沒有載入。請先安裝並啟用 YS CART。',
 			];
 		}
 
 		$required = defined( 'YS_CART_ECPAY_REQUIRES_CORE' ) ? YS_CART_ECPAY_REQUIRES_CORE : '2.56.12';
-		if ( version_compare( (string) YS_ECOMMERCE_VERSION, $required, '<' ) ) {
+		$minimum  = defined( 'YS_CART_ECPAY_RUNTIME_MIN_CORE' ) ? YS_CART_ECPAY_RUNTIME_MIN_CORE : $required;
+		if ( version_compare( (string) YS_ECOMMERCE_VERSION, $minimum, '<' ) ) {
 			return [
 				'met'     => false,
 				'reason'  => 'core_too_old',
 				'message' => sprintf(
-					'需要 YS CART %s 以上（目前 %s）。請先更新核心；在那之前綠界的物流方式不會註冊，'
-					. '以免建立無法落盤的物流單。',
+					'需要 YS CART %s 以上（目前 %s），綠界的金流和物流沒有載入。請先更新 YS CART。',
 					$required,
 					(string) YS_ECOMMERCE_VERSION
 				),
@@ -120,7 +104,7 @@ final class Plugin {
 			return [
 				'met'     => false,
 				'reason'  => 'core_crypto_missing',
-				'message' => '核心缺少安全的加密儲存能力；綠界外掛不會載入，也不會以明文保存金流或物流密鑰。',
+				'message' => 'YS CART 缺少加密儲存金鑰要用的功能，綠界的金流和物流沒有載入，也不會以明文儲存金鑰。請重新安裝或更新 YS CART。',
 			];
 		}
 
@@ -149,7 +133,7 @@ final class Plugin {
 			return [
 				'met'     => false,
 				'reason'  => 'core_capability_missing',
-				'message' => '核心缺少物流建單授權、typed replay 或 deferred hook API，綠界物流方式未註冊。',
+				'message' => 'YS CART 缺少綠界物流要用的功能（建單、貨態通知），綠界的金流和物流沒有載入。請重新安裝或更新 YS CART。',
 			];
 		}
 
@@ -175,7 +159,7 @@ final class Plugin {
 			return [
 				'met'     => false,
 				'reason'  => 'core_capability_missing',
-				'message' => '核心缺少 payment_detail 共用 CAS（YSPaymentDetailStore）或付款 operation key API（v0.3.0 配對），綠界金流未註冊。',
+				'message' => 'YS CART 缺少綠界金流要用的功能（付款紀錄、付款狀態），綠界的金流和物流沒有載入。請重新安裝或更新 YS CART。',
 			];
 		}
 
@@ -192,8 +176,7 @@ final class Plugin {
 			return [
 				'met'     => false,
 				'reason'  => 'core_schema_not_ready',
-				'message' => 'YS CART 尚未完成 v2.56.12 配對升級（物流 authority、地址 provider identity 或 storage readiness 缺失），'
-					. '綠界物流方式未註冊。請重新啟用 YS CART 以完成升級。',
+				'message' => 'YS CART 的資料表還沒有完成升級（物流單、地址），綠界的金流和物流沒有載入。YS CART 會自動繼續升級，請到 YS CART 後台查看升級提示，並照提示處理。',
 			];
 		}
 
@@ -217,7 +200,7 @@ final class Plugin {
 			return [
 				'met'     => false,
 				'reason'  => 'ecpg_core_too_old',
-				'message' => sprintf( '綠界站內付需要 YS CART %s 以上。', self::ECPG_REQUIRES_CORE ),
+				'message' => sprintf( '綠界站內付需要 YS CART %s 以上，目前沒有載入。請先更新 YS CART。', self::ECPG_REQUIRES_CORE ),
 			];
 		}
 
@@ -231,7 +214,7 @@ final class Plugin {
 			return [
 				'met'     => false,
 				'reason'  => 'ecpg_core_capability_missing',
-				'message' => '核心缺少付款收據或初始訂閱卡片綁定 API，綠界站內付未註冊。',
+				'message' => 'YS CART 缺少綠界站內付要用的功能（付款收據、訂閱卡片綁定），綠界站內付沒有載入。請重新安裝或更新 YS CART。',
 			];
 		}
 
@@ -248,11 +231,12 @@ final class Plugin {
 
 	public function init(): void {
 		EcpaySettings::register();
+		\YangSheep\YSCartEcpay\Admin\EcpayRenewalAdmin::register();
 
 		// v0.3.0：退款 attempt CLI 與核心核定同步。bootstrap 已以 core_requirements()
 		// 守門——版本／能力不符時整個 init() 不會被呼叫，CLI 也就不會註冊。
 		\YangSheep\YSCartEcpay\Cli\EcpayRefundAttemptCommand::register();
-		// R8-F3：核心 finalization 人工核定 → 同步核定本外掛退款 attempt（解除雙
+		// 核心 finalization 人工核定 → 同步核定本外掛退款 attempt（解除雙
 		// ledger 死結）。與 WP_CLI 無關，一律註冊（核心核定未來也可能由後台觸發）。
 		\YangSheep\YSCartEcpay\Cli\EcpayRefundAttemptCommand::register_core_sync();
 
@@ -260,6 +244,7 @@ final class Plugin {
 
 		add_filter( 'ys_ec_provider_manifests', [ $this, 'register_manifest' ], 10, 1 );
 		add_filter( 'ys_ec_repay_attempt_history_keys', [ EcpayPaymentAttempt::class, 'contribute_history_keys' ], 10, 4 );
+		add_filter( 'ys_ec_redirect_late_success_recorded', static fn ( $declared, $provider ) => 'ecpay' === $provider ? true : $declared, 10, 2 );
 		add_action( 'ys_ec_register_gateways', [ $this, 'register_gateways' ] );
 		add_action( 'ys_ec_register_shipping_methods', [ $this, 'register_shipping_methods' ] );
 		// 🔴 門市目錄的 production caller（v0.2.13）：沒有這一行，refresh() 只有
@@ -345,7 +330,7 @@ final class Plugin {
 		$context    = is_array( $context ) ? $context : [];
 		$request    = $this->canonical_fulfillment_request( $data, $context );
 		if ( null === $request ) {
-			return $this->fulfillment_rejection( 'invalid_fulfillment_context', '物流結帳條件無法驗證，請重新整理後再試。' );
+			return $this->fulfillment_rejection( 'invalid_fulfillment_context', '物流方式或付款方式的資料不完整，這次沒有採用。請重新整理頁面，重新選擇物流方式後再送出一次。' );
 		}
 		$data       = $request['data'];
 		$method_id  = $request['method_id'];
@@ -355,19 +340,19 @@ final class Plugin {
 		}
 
 		if ( ! ShippingMethodOperability::is_operable( $method_id ) ) {
-			return $this->fulfillment_rejection( 'method_unavailable', '所選的綠界物流方式目前未啟用。' );
+			return $this->fulfillment_rejection( 'method_unavailable', '這個綠界物流方式目前不能用，這次沒有採用。請改選其他物流方式。' );
 		}
 
 		$payment_method = $request['payment_method'];
 		$is_collection = 'ys_ec_cod' === $payment_method;
 		if ( $is_collection && true !== ( $descriptor['cod_capable'] ?? false ) ) {
-			return $this->fulfillment_rejection( 'collection_not_supported', 'The selected shipping method does not support collection.' );
+			return $this->fulfillment_rejection( 'collection_not_supported', '這個物流方式不支援貨到付款，這次沒有採用。請改選其他物流方式，或改用其他付款方式。' );
 		}
 		if ( $request['zero_payment_order']
 			&& $is_collection ) {
 			return $this->fulfillment_rejection(
 				'zero_total_collection_mismatch',
-				'零元訂單不得沿用貨到付款的物流選擇，請改用非代收付款條件後重新選擇。'
+				'訂單金額是 0 元，不能用貨到付款，這次沒有採用。請改用其他付款方式，再重新選擇物流方式。'
 			);
 		}
 		$recipient_name = trim( sanitize_text_field( (string) ( $data['billing_name'] ?? '' ) ) );
@@ -415,7 +400,7 @@ final class Plugin {
 			default                            => '',
 		};
 		if ( '' === $temperature ) {
-			return $this->fulfillment_rejection( 'invalid_method_contract', '物流方式缺少有效的溫層契約。' );
+			return $this->fulfillment_rejection( 'invalid_method_contract', '這個物流方式沒有設定溫層，這次沒有採用。請改選其他物流方式。' );
 		}
 
 		$selection = [
@@ -431,7 +416,7 @@ final class Plugin {
 		];
 		$digest = self::fulfillment_selection_digest( $selection );
 		if ( '' === $digest ) {
-			return $this->fulfillment_rejection( 'selection_digest_failed', '無法建立物流收件資料摘要。' );
+			return $this->fulfillment_rejection( 'selection_digest_failed', '物流收件資料沒有處理完成，這次沒有採用。請重新整理頁面，重新選擇物流方式後再送出一次。' );
 		}
 
 		$weight_required = true === ( $descriptor['requires_goods_weight'] ?? false );
@@ -454,7 +439,7 @@ final class Plugin {
 		];
 		$claim['seal'] = self::fulfillment_claim_seal( $claim );
 		if ( '' === $claim['seal'] ) {
-			return $this->fulfillment_rejection( 'claim_seal_failed', 'Unable to seal the fulfillment claim.' );
+			return $this->fulfillment_rejection( 'claim_seal_failed', '物流收件資料沒有處理完成，這次沒有採用。請重新整理頁面，重新選擇物流方式後再送出一次。' );
 		}
 
 		return [
@@ -490,21 +475,21 @@ final class Plugin {
 			|| '' === $received_seal
 			|| '' === $expected_seal
 			|| ! hash_equals( $expected_seal, $received_seal ) ) {
-			return [ 'handled' => true, 'ok' => false, 'code' => 'invalid_provider_claim', 'message' => 'The fulfillment claim envelope is invalid.', 'digest' => '' ];
+			return [ 'handled' => true, 'ok' => false, 'code' => 'invalid_provider_claim', 'message' => '送出的物流收件資料不完整或內容有變動，這次沒有採用。請重新整理頁面，重新選擇物流方式後再送出一次。', 'digest' => '' ];
 		}
 
 		$data    = is_array( $data ) ? $data : [];
 		$context = is_array( $context ) ? $context : [];
 		$request = $this->canonical_fulfillment_request( $data, $context );
 		if ( null === $request ) {
-			return [ 'handled' => true, 'ok' => false, 'code' => 'invalid_fulfillment_context', 'message' => '物流結帳條件無法驗證，請重新整理後再試。', 'digest' => '' ];
+			return [ 'handled' => true, 'ok' => false, 'code' => 'invalid_fulfillment_context', 'message' => '物流方式或付款方式的資料不完整，這次沒有採用。請重新整理頁面，重新選擇物流方式後再送出一次。', 'digest' => '' ];
 		}
 		$data = $request['data'];
 		$claim_type = (string) ( $claim['type'] ?? '' );
 		if ( 'store_selection' === $claim_type ) {
 			$claim_token = is_string( $claim['token'] ?? null ) ? trim( $claim['token'] ) : '';
 			if ( '' === $claim_token ) {
-				return [ 'handled' => true, 'ok' => false, 'code' => 'invalid_provider_claim', 'message' => '物流收件憑證無法認領。', 'digest' => '' ];
+				return [ 'handled' => true, 'ok' => false, 'code' => 'invalid_provider_claim', 'message' => '送出的門市資料不完整，這次沒有採用。請重新整理頁面，重新選擇門市後再送出一次。', 'digest' => '' ];
 			}
 			// The opaque token captured during resolution is authoritative. Never
 			// consume a browser-swapped token from the later POST.
@@ -517,7 +502,7 @@ final class Plugin {
 				'handled' => true,
 				'ok'      => false,
 				'code'    => (string) ( $resolved['code'] ?? 'claim_rejected' ),
-				'message' => (string) ( $resolved['message'] ?? '物流收件憑證無法認領。' ),
+				'message' => (string) ( $resolved['message'] ?? '物流收件資料沒有處理完成，這次沒有採用。請重新整理頁面，重新選擇物流方式後再送出一次。' ),
 				'digest'  => '',
 			];
 		}
@@ -530,7 +515,7 @@ final class Plugin {
 			|| ! hash_equals( $digest, (string) ( $claim['selection_digest'] ?? '' ) )
 			|| ! hash_equals( $digest, $recomputed )
 			|| $claim !== $resolved_claim ) {
-			return [ 'handled' => true, 'ok' => false, 'code' => 'claim_digest_mismatch', 'message' => '物流收件憑證與訂單內容不一致。', 'digest' => '' ];
+			return [ 'handled' => true, 'ok' => false, 'code' => 'claim_digest_mismatch', 'message' => '送出的物流收件資料和訂單內容不同，這次沒有採用。請重新整理頁面，重新選擇物流方式後再送出一次。', 'digest' => '' ];
 		}
 
 		if ( 'store_selection' === $claim_type ) {
@@ -661,7 +646,11 @@ final class Plugin {
 		$claim = EcpayStoreSelector::claim_selection_authoritative(
 			is_array( $data ) ? $data : [],
 			$shipping_method,
-			$payment_method
+			$payment_method,
+			[
+				'admin_store_context' => is_array( $data ) ? ( $data['_ys_admin_store_context'] ?? null ) : null,
+				'order_id'            => (int) $order_id,
+			]
 		);
 
 		if ( null !== $claim['error'] ) {
@@ -876,20 +865,34 @@ final class Plugin {
 	}
 
 	public function register_public_routes(): void {
-		if ( $this->has_enabled_payment_methods() ) {
+		// ECPay 通知路由解綁：付款通知（/ecpay/notify、/ecpay/payment-info、/ecpay/return）與站內付
+		// 回呼（/ecpay/ecpg/return、/ecpay/ecpg/result）只看外掛有在跑、付款憑證已設，不看 provider、付款能力或方式開關：
+		// 店家關掉方式之後，之前用那個方式下的單仍會收到綠界的通知，要能入帳。原本綁「至少一個方式開著」（站內付回呼綁
+		// 站內付方式），方式全關時路由不存在，綠界通知打到 404。安全照舊：簽章（CheckMacValue／AES 加查單）、訂單狀態 CAS
+		// 與核心入站權限都在 handler 與權限檢查裡，不靠路由存不存在；不加任何時間條件。憑證沒設就不註冊（驗不了簽章）。
+		if ( Settings::has_payment_credentials() ) {
 			EcpayPaymentController::register_routes();
+			if ( self::ecpg_core_requirements()['met'] ) {
+				EcpgPaymentController::register_callback_routes();
+			}
 		}
-		// 站內付 2.0 的六條路只在該方式開著時存在：關掉方式＝付款頁與回呼一起消失。
+		// 站內付付款頁與建立付款的四條路照舊只在該方式開著時存在：方式關閉後不准建新單（閘道也不註冊，見 register_gateways）。
 		if ( $this->is_method_enabled( 'payment', EcpgOrderContext::GATEWAY_ID )
 			&& self::ecpg_core_requirements()['met'] ) {
-			EcpgPaymentController::register_routes();
+			EcpgPaymentController::register_checkout_routes();
+		}
+
+		// 已存物流單的貨態通知不受結帳方式開關影響：方式全停用時路由仍在，驗章後交核心先留紀錄。
+		// 路由不在時綠界只收到 404，停用超過重送期，該段貨態就永久遺失。
+		// 比照上面付款的路由：任一物流憑證都沒設時不註冊——沒有憑證就驗不了章，路由只會回 400；
+		// 憑證全刪之後的舊單通知本來就驗不了，不註冊不會多丟資料。
+		if ( Settings::has_any_logistics_credentials() ) {
+			EcpayLogisticsController::register_routes();
 		}
 
 		if ( ! $this->has_enabled_shipping_methods() ) {
 			return;
 		}
-
-		EcpayLogisticsController::register_routes();
 
 		register_rest_route(
 			'ys-ecommerce/v1',
@@ -903,22 +906,17 @@ final class Plugin {
 	}
 
 	public static function store_callback_permission( \WP_REST_Request $request ) {
-		if ( ! class_exists( YSInboundPermission::class ) ) {
-			return true;
-		}
-
-		$callback = YSInboundPermission::build( 'ecpay_store_callback', [
+		return InboundVerification::callback_permission( $request, EcpayStoreSelector::CALLBACK_CONTEXT, [
 			'body_max_bytes' => 65536,
-			'rate_limit'     => [ 300, 60 ],
+			'rate_limit'     => EcpayStoreSelector::CALLBACK_RATE,
 			'allowed_types'  => [ 'application/x-www-form-urlencoded' ],
 			'verify_ip'      => false,
 		] );
-		return $callback( $request );
 	}
 
 	public function ecpay_map_url( \WP_REST_Request $request ): \WP_REST_Response {
 		if ( ! $this->has_enabled_shipping_methods() ) {
-			return YSRestResponder::error( 'provider_disabled', '綠界物流尚未啟用。' );
+			return YSRestResponder::error( 'provider_disabled', '綠界物流方式目前沒有啟用，選店頁沒有開啟。請改選其他物流方式。' );
 		}
 
 		$params = YSRequestParser::params( $request );
@@ -931,7 +929,7 @@ final class Plugin {
 		// principal 並簽發 map session 與 signed form。
 		foreach ( [ 'shipping_id', 'context', 'subscription_id', 'order_id', 'return_url', 'payment_method' ] as $field ) {
 			if ( array_key_exists( $field, $params ) && ! is_scalar( $params[ $field ] ) ) {
-				return YSRestResponder::error( 'invalid_map_request', '選店請求的參數格式不正確。', 400 );
+				return YSRestResponder::error( 'invalid_map_request', '送出的選店資料格式不對，選店頁沒有開啟。請重新整理頁面後再選擇門市。', 400 );
 			}
 		}
 
@@ -967,18 +965,18 @@ final class Plugin {
 
 		$principal = EcpayStoreSelector::current_principal( $cart_scope );
 		if ( '' === $principal ) {
-			return YSRestResponder::error( 'identity_unavailable', '無法辨識目前購物階段，請重新整理後再試。', 401 );
+			return YSRestResponder::error( 'identity_unavailable', '沒有讀到這次購物的資料，選店頁沒有開啟。請重新整理頁面後再選擇門市。', 401 );
 		}
 		if ( class_exists( YSRateLimiter::class ) ) {
 			$actor_allowed = YSRateLimiter::check( 'ecpay_map_actor_' . substr( hash( 'sha256', $principal ), 0, 24 ), 12, 60 );
 			$ip_allowed    = YSRateLimiter::check( 'ecpay_map_ip', 60, 60 );
 			if ( ! $actor_allowed || ! $ip_allowed ) {
-				return YSRestResponder::error( 'rate_limited', '選店請求過於頻繁，請稍後再試。', 429 );
+				return YSRestResponder::error( 'rate_limited', '開啟選店頁的次數已達上限，這次沒有開啟；1 分鐘後可以再選擇門市。', 429 );
 			}
 		}
 
 		if ( '' === $shipping_id ) {
-			return YSRestResponder::error( 'missing_shipping_id', '缺少物流方式 ID。' );
+			return YSRestResponder::error( 'missing_shipping_id', '送出的資料沒有物流方式，選店頁沒有開啟。請先選擇物流方式，再選擇門市。' );
 		}
 
 		// 🔴 付款方式決定電子地圖要用「代收」還是「不代收」去篩門市，而綠界對兩者
@@ -987,7 +985,7 @@ final class Plugin {
 		if ( 'subscription' !== $context && ! isset( $params['payment_method'] ) ) {
 			return YSRestResponder::error(
 				'missing_payment_method',
-				'缺少付款方式，無法決定電子地圖的代收模式。'
+				'送出的資料沒有付款方式，選店頁沒有開啟。請先選擇付款方式，再選擇門市。'
 			);
 		}
 
@@ -1011,28 +1009,36 @@ final class Plugin {
 		}
 
 		if ( ! ShippingMethodOperability::is_operable( $shipping_id ) ) {
-			return YSRestResponder::error( 'shipping_method_disabled', '綠界物流方式尚未啟用。' );
+			return YSRestResponder::error( 'shipping_method_disabled', '這個綠界物流方式目前不能用，選店頁沒有開啟。請改選其他物流方式。' );
 		}
 
-		// 本端點不接受訂單 ID。以 `0 === $order_id` 分流等於任何非零值都能整段跳過
-		// 下方守門，而 order_id 直接取自請求、不驗訂單存在、擁有者或品項——呼叫端
-		// 可自行偽造以繞過商品物流限制。兩個既有呼叫端都不送此參數，故直接拒收。
-		if ( 0 !== $order_id ) {
+		// 訂單編號只有後台替訂單重選門市時可以帶，而且要核對管理員權限、訂單存在與訂單的物流方式。
+		// 其他情境一律拒收：order_id 直接取自請求，收下不驗的話，呼叫端可以自行偽造來繞過下方的商品物流限制。
+		$admin_order = 0 !== $order_id && 'admin' === $context;
+		if ( 0 !== $order_id && ! $admin_order ) {
 			return YSRestResponder::error( 'order_id_not_supported', '本端點不接受訂單 ID。' );
+		}
+		if ( $admin_order ) {
+			$order_rejection = $this->reject_admin_map_order( $order_id, $shipping_id );
+			if ( null !== $order_rejection ) {
+				return $order_rejection;
+			}
 		}
 
 		// 與核心結帳共用同一份守門：只驗 provider／全域啟用狀態是不夠的，未驗購物車
 		// 商品的「允許的物流方式」交集時，可對商品禁用的 sub-type 簽發**已簽章**的
 		// 電子地圖表單——使用者選完門市、callback 也寫進 session 與 localStorage，
 		// 直到送單才被擋。fail-closed：購物車讀取失敗亦視為不允許。
-		$shipping_allowed = $is_subscription_context
+		//
+		// 後台替訂單重選門市時，要選的是訂單既有的物流方式（上面已核對），管理員自己的購物車與這張訂單無關。
+		$shipping_allowed = $admin_order || ( $is_subscription_context
 			? $this->is_shipping_available_for_subscription(
 				is_object( $subscription_context['subscription'] ?? null ) ? $subscription_context['subscription'] : null,
 				$shipping_id
 			)
-			: $this->is_shipping_allowed_for_cart( $shipping_id, $cart_scope );
+			: $this->is_shipping_allowed_for_cart( $shipping_id, $cart_scope ) );
 		if ( ! $shipping_allowed ) {
-			return YSRestResponder::error( 'shipping_method_not_allowed', '購物車內商品不支援此物流方式。' );
+			return YSRestResponder::error( 'shipping_method_not_allowed', '購物車裡的商品不能用這個物流方式，或沒有讀到購物車，選店頁沒有開啟。請重新整理頁面，或改選其他物流方式。' );
 		}
 
 		$result = EcpayStoreSelector::build_map_form_data( $shipping_id, $context, $order_id, $cart_scope, $return_url, $payment_method, $subscription_id );
@@ -1040,7 +1046,28 @@ final class Plugin {
 			return YSRestResponder::success( 'map_url_ready', '', $result );
 		}
 
-		return YSRestResponder::error( 'map_url_failed', '綠界物流設定尚未完成或不支援此物流方式。' );
+		return YSRestResponder::error( 'map_url_failed', '這次沒有產生綠界選店的資料，選店頁沒有開啟。請重新整理頁面後再選擇門市，或改選其他物流方式。' );
+	}
+
+	/** 後台替訂單重選門市：核對管理員權限、訂單與訂單的物流方式。回 null＝可以開地圖。 */
+	private function reject_admin_map_order( int $order_id, string $shipping_id ): ?\WP_REST_Response {
+		if ( ! function_exists( 'current_user_can' ) || ! current_user_can( 'manage_options' ) ) {
+			return YSRestResponder::error( 'admin_order_forbidden', '目前的帳號沒有替訂單重選門市的權限，沒有開啟門市地圖。請改用有權限的管理員帳號登入。', 403 );
+		}
+
+		try {
+			$order = class_exists( YSOrder::class ) ? YSOrder::find( $order_id ) : null;
+		} catch ( \Throwable $error ) {
+			return YSRestResponder::error( 'admin_order_unavailable', '讀不到這張訂單的資料，沒有開啟門市地圖。請重新整理訂單頁後再按一次。', 503 );
+		}
+		if ( ! is_object( $order ) || $order_id !== (int) ( $order->id ?? 0 ) ) {
+			return YSRestResponder::error( 'admin_order_not_found', '找不到這張訂單，沒有開啟門市地圖。請回訂單列表重新開啟訂單。', 404 );
+		}
+		if ( $shipping_id !== (string) ( $order->shipping_method_id ?? '' ) ) {
+			return YSRestResponder::error( 'admin_order_method_mismatch', '這張訂單的物流方式和要開的門市地圖不同。請重新整理訂單頁後再按一次。', 409 );
+		}
+
+		return null;
 	}
 
 	/**
@@ -1067,7 +1094,7 @@ final class Plugin {
 			if ( array_key_exists( $field, $params ) && ! is_scalar( $params[ $field ] ) ) {
 				return [
 					'ok'       => false,
-					'response' => YSRestResponder::error( 'invalid_subscription_context', '訂閱取貨資料格式不正確。', 400 ),
+					'response' => YSRestResponder::error( 'invalid_subscription_context', '送出的訂閱資料不完整或格式不對，取貨門市沒有變更。請重新整理頁面後再選一次。', 400 ),
 				];
 			}
 		}
@@ -1075,7 +1102,7 @@ final class Plugin {
 		if ( ! array_key_exists( 'subscription_id', $params ) || absint( $params['subscription_id'] ) <= 0 ) {
 			return [
 				'ok'       => false,
-				'response' => YSRestResponder::error( 'missing_subscription_id', '缺少有效的訂閱 ID。', 400 ),
+				'response' => YSRestResponder::error( 'missing_subscription_id', '送出的訂閱資料不完整或格式不對，取貨門市沒有變更。請重新整理頁面後再選一次。', 400 ),
 			];
 		}
 		$subscription_id = absint( $params['subscription_id'] );
@@ -1083,7 +1110,7 @@ final class Plugin {
 		if ( ! class_exists( YSSubscription::class ) || ! method_exists( YSSubscription::class, 'find' ) ) {
 			return [
 				'ok'       => false,
-				'response' => YSRestResponder::error( 'subscription_context_unavailable', '目前無法驗證訂閱資料，請稍後再試。', 503 ),
+				'response' => YSRestResponder::error( 'subscription_context_unavailable', '這次沒有讀到訂閱資料，取貨門市沒有變更。請重新整理頁面後再選一次。', 503 ),
 			];
 		}
 
@@ -1092,7 +1119,7 @@ final class Plugin {
 		} catch ( \Throwable $error ) {
 			return [
 				'ok'       => false,
-				'response' => YSRestResponder::error( 'subscription_context_unavailable', '目前無法驗證訂閱資料，請稍後再試。', 503 ),
+				'response' => YSRestResponder::error( 'subscription_context_unavailable', '這次沒有讀到訂閱資料，取貨門市沒有變更。請重新整理頁面後再選一次。', 503 ),
 			];
 		}
 		if ( ! is_object( $subscription ) || $subscription_id !== (int) ( $subscription->id ?? 0 ) ) {
@@ -1109,7 +1136,7 @@ final class Plugin {
 		if ( ! in_array( $status, [ 'pending', 'active', 'on-hold', 'suspended' ], true ) ) {
 			return [
 				'ok'       => false,
-				'response' => YSRestResponder::error( 'subscription_stale', '這筆訂閱已無法變更取貨門市。', 409 ),
+				'response' => YSRestResponder::error( 'subscription_stale', '這筆訂閱目前的狀態不能變更取貨門市，取貨門市沒有變更。請到訂閱頁查看訂閱狀態。', 409 ),
 			];
 		}
 
@@ -1119,7 +1146,7 @@ final class Plugin {
 		if ( $product_id <= 0 || '' === $payment_method ) {
 			return [
 				'ok'       => false,
-				'response' => YSRestResponder::error( 'subscription_stale', '這筆訂閱缺少可用的商品或付款資料。', 409 ),
+				'response' => YSRestResponder::error( 'subscription_stale', '這筆訂閱沒有商品或付款方式的資料，取貨門市沒有變更。請到訂閱頁查看這筆訂閱。', 409 ),
 			];
 		}
 
@@ -1135,7 +1162,7 @@ final class Plugin {
 			if ( $cart_scope !== $provided_scope ) {
 				return [
 					'ok'       => false,
-					'response' => YSRestResponder::error( 'subscription_scope_mismatch', '購物階段與訂閱不相符。', 409 ),
+					'response' => YSRestResponder::error( 'subscription_scope_mismatch', '送出的購物資料和這筆訂閱不同，取貨門市沒有變更。請重新整理頁面後再選一次。', 409 ),
 				];
 			}
 		}
@@ -1144,14 +1171,14 @@ final class Plugin {
 			&& $payment_method !== sanitize_text_field( wp_unslash( (string) $params['payment_method'] ) ) ) {
 			return [
 				'ok'       => false,
-				'response' => YSRestResponder::error( 'subscription_payment_mismatch', '付款方式與訂閱不相符。', 409 ),
+				'response' => YSRestResponder::error( 'subscription_payment_mismatch', '送出的付款方式和這筆訂閱不同，取貨門市沒有變更。請重新整理頁面後再選一次。', 409 ),
 			];
 		}
 
 		if ( '' === $shipping_id ) {
 			return [
 				'ok'       => false,
-				'response' => YSRestResponder::error( 'missing_shipping_id', '缺少物流方式 ID。', 400 ),
+				'response' => YSRestResponder::error( 'missing_shipping_id', '送出的資料沒有物流方式，取貨門市沒有變更。請先選擇物流方式，再選擇門市。', 400 ),
 			];
 		}
 
@@ -1162,13 +1189,13 @@ final class Plugin {
 		if ( ! $this->is_shipping_allowed_for_subscription( $shipping_id, $item ) ) {
 			return [
 				'ok'       => false,
-				'response' => YSRestResponder::error( 'shipping_method_not_allowed', '購物車內商品不支援此物流方式。', 400 ),
+				'response' => YSRestResponder::error( 'shipping_method_not_allowed', '這筆訂閱不能用這個物流方式，取貨門市沒有變更。請改選其他物流方式。', 400 ),
 			];
 		}
 		if ( ! $this->is_shipping_available_for_subscription( $subscription, $shipping_id ) ) {
 			return [
 				'ok'       => false,
-				'response' => YSRestResponder::error( 'shipping_method_not_allowed', '購物車內商品不支援此物流方式。', 400 ),
+				'response' => YSRestResponder::error( 'shipping_method_not_allowed', '這筆訂閱不能用這個物流方式，取貨門市沒有變更。請改選其他物流方式。', 400 ),
 			];
 		}
 
@@ -1195,7 +1222,7 @@ final class Plugin {
 	private static function hidden_subscription_context(): array {
 		return [
 			'ok'       => false,
-			'response' => YSRestResponder::error( 'subscription_not_found', '找不到這筆訂閱。', 404 ),
+			'response' => YSRestResponder::error( 'subscription_not_found', '找不到這筆訂閱，取貨門市沒有變更。請回訂閱列表重新開啟。', 404 ),
 		];
 	}
 
@@ -1257,7 +1284,7 @@ final class Plugin {
 		// 2.58.0，該版本一定有 YSRateLimiter；缺席只可能出現在不受支援的組合。
 		// 契約由 v031 的子程序案例釘住（在完全沒有 YSRateLimiter 的執行環境重跑）。
 		if ( ! self::store_result_within_rate_limit( $principal ) ) {
-			$limited = YSRestResponder::error( 'rate_limited', '提領請求過於頻繁，請稍後再試。', 429 );
+			$limited = YSRestResponder::error( 'rate_limited', '讀取選店結果的次數已達上限，這次沒有讀取；1 分鐘後可以再操作。', 429 );
 			$limited->header( 'Cache-Control', 'no-store, private' );
 
 			return $limited;
@@ -1285,7 +1312,7 @@ final class Plugin {
 	 * 仍然帶 `no-store, private`——被拒絕的回應同樣不該被任何中介快取。
 	 */
 	private static function store_result_rejected(): \WP_REST_Response {
-		$response = YSRestResponder::error( 'store_result_invalid', '缺少提領碼或無法辨識身分。', 400 );
+		$response = YSRestResponder::error( 'store_result_invalid', '這次選店的結果資料不完整，沒有帶入門市。請重新整理頁面，再重新選擇門市。', 400 );
 		$response->header( 'Cache-Control', 'no-store, private' );
 
 		return $response;
@@ -1328,7 +1355,7 @@ final class Plugin {
 		$subscription_id = 0;
 
 		if ( array_key_exists( 'context', $params ) && ! is_scalar( $params['context'] ) ) {
-			$response = YSRestResponder::error( 'invalid_saved_store_request', '已儲存門市的重新授權資料格式錯誤。', 400 );
+			$response = YSRestResponder::error( 'invalid_saved_store_request', '已儲存門市的資料不完整或格式不對，這次沒有帶入。請重新整理頁面後再選一次，或重新選擇門市。', 400 );
 			$response->header( 'Cache-Control', 'no-store, private' );
 			return $response;
 		}
@@ -1337,7 +1364,7 @@ final class Plugin {
 		if ( 'subscription' === $context ) {
 			foreach ( [ 'subscription_id', 'address_id', 'shipping_id', 'cart_scope', 'payment_method' ] as $field ) {
 				if ( array_key_exists( $field, $params ) && ! is_scalar( $params[ $field ] ) ) {
-					$response = YSRestResponder::error( 'invalid_saved_store_request', '已儲存門市的重新授權資料格式錯誤。', 400 );
+					$response = YSRestResponder::error( 'invalid_saved_store_request', '已儲存門市的資料不完整或格式不對，這次沒有帶入。請重新整理頁面後再選一次，或重新選擇門市。', 400 );
 					$response->header( 'Cache-Control', 'no-store, private' );
 					return $response;
 				}
@@ -1360,7 +1387,7 @@ final class Plugin {
 				is_object( $authority['subscription'] ?? null ) ? $authority['subscription'] : null,
 				(string) $authority['shipping_id']
 			) ) {
-				$response = YSRestResponder::error( 'shipping_method_not_allowed', '購物車內商品不支援此物流方式。', 400 );
+				$response = YSRestResponder::error( 'shipping_method_not_allowed', '這筆訂閱不能用這個物流方式，取貨門市沒有變更。請改選其他物流方式。', 400 );
 				$response->header( 'Cache-Control', 'no-store, private' );
 				return $response;
 			}
@@ -1379,7 +1406,7 @@ final class Plugin {
 			$result = [
 				'success' => false,
 				'code'    => 'saved_store_reauthorization_failed',
-				'message' => '目前無法重新授權已儲存門市，請稍後再試。',
+				'message' => '帶入已儲存的門市時發生錯誤，這次沒有帶入。請重新整理頁面後再選一次，或重新選擇門市。',
 				'status'  => 503,
 				'data'    => [],
 			];
@@ -1419,7 +1446,7 @@ final class Plugin {
 		if ( '' === $payment_method ) {
 			return YSRestResponder::error(
 				'missing_payment_method',
-				'缺少付款方式，無法決定電子地圖的代收模式。'
+				'送出的資料沒有付款方式，選店頁沒有開啟。請先選擇付款方式，再選擇門市。'
 			);
 		}
 
@@ -1428,14 +1455,14 @@ final class Plugin {
 			|| ! method_exists( YSGatewayRegistry::class, 'get' ) ) {
 			return YSRestResponder::error(
 				'gateway_registry_unavailable',
-				'無法驗證付款方式，請稍後再試。'
+				'這次沒有讀到付款方式，選店頁沒有開啟。請重新整理頁面後再選擇門市。'
 			);
 		}
 
 		if ( null === YSGatewayRegistry::get( $payment_method ) ) {
 			return YSRestResponder::error(
 				'unknown_payment_method',
-				'付款方式無效，無法決定電子地圖的代收模式。'
+				'本站沒有這個付款方式，選店頁沒有開啟。請重新選擇付款方式，再選擇門市。'
 			);
 		}
 
@@ -1605,10 +1632,7 @@ final class Plugin {
 			return $adapter;
 		}
 
-		if ( ! $this->has_enabled_shipping_methods() ) {
-			return $adapter;
-		}
-
+		// 已存物流單的貨態轉譯不受新結帳方式開關影響。
 		if ( 'ecpay' === $provider_key ) {
 			return new EcpayShippingAdapter();
 		}
@@ -1647,8 +1671,8 @@ final class Plugin {
 	}
 
 	public function register_payment_reconcilers( $registry ): void {
-		if ( ! $this->has_enabled_payment_methods()
-			|| ! Settings::has_payment_credentials()
+		// 對帳器只看憑證，不看方式開關——方式全關之後，舊單仍要能由核心的收尾排程向綠界查單對帳。
+		if ( ! Settings::has_payment_credentials()
 			|| ! is_object( $registry )
 			|| ! method_exists( $registry, 'register' )
 			|| ! interface_exists( '\YangSheep\Ecommerce\Services\Payment\YSPaymentReconcilerInterface' ) ) {
@@ -1657,20 +1681,6 @@ final class Plugin {
 
 		$registry->register( new EcpgPaymentReconciler() );
 		$registry->register( new EcpayPaymentReconciler() );
-	}
-
-	private function has_enabled_payment_methods(): bool {
-		if ( ! $this->is_payment_enabled() ) {
-			return false;
-		}
-
-		foreach ( self::REGISTERED_GATEWAY_IDS as $method_id ) {
-			if ( $this->is_method_enabled( 'payment', $method_id ) ) {
-				return true;
-			}
-		}
-
-		return false;
 	}
 
 	private function has_enabled_shipping_methods(): bool {

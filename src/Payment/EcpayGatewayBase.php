@@ -85,7 +85,12 @@ abstract class EcpayGatewayBase implements YSGatewayInterface {
 			return false;
 		}
 
-		$total = (float) ( $order_data['total'] ?? $order_data['order_total'] ?? 0 );
+		$total = $order_data['total'] ?? $order_data['order_total'] ?? null;
+		// 核心算不出金額（null）或金額是 0 時照樣列出，和藍新、街口一致；送出付款時仍以訂單的實際金額檢查。
+		if ( ! is_numeric( $total ) || ! ( $total > 0 ) ) {
+			return true;
+		}
+		$total = (float) $total;
 		return $total >= $this->get_min_amount()
 			&& ( 0.0 === $this->get_max_amount() || $total <= $this->get_max_amount() );
 	}
@@ -112,7 +117,7 @@ abstract class EcpayGatewayBase implements YSGatewayInterface {
 				'success'   => false,
 				'outcome'   => 'rejected_terminal',
 				'retryable' => false,
-				'message'   => __( '找不到訂單。', 'ys-cart-ecpay' ),
+				'message'   => __( '找不到這張訂單，付款沒有送出，也沒有扣款。請重新整理頁面後再結帳。', 'ys-cart-ecpay' ),
 			];
 		}
 
@@ -121,7 +126,7 @@ abstract class EcpayGatewayBase implements YSGatewayInterface {
 				'success'   => false,
 				'outcome'   => 'rejected_terminal',
 				'retryable' => false,
-				'message'   => __( '綠界金流設定尚未完成。', 'ys-cart-ecpay' ),
+				'message'   => __( '綠界金流設定不完整，付款沒有送出，也沒有扣款。請改用其他付款方式。', 'ys-cart-ecpay' ),
 			];
 		}
 
@@ -132,11 +137,11 @@ abstract class EcpayGatewayBase implements YSGatewayInterface {
 				'success'   => false,
 				'outcome'   => 'provider_unavailable',
 				'retryable' => true,
-				'message'   => __( '無法讀取訂單付款紀錄，已中止；請重新整理後再試一次。', 'ys-cart-ecpay' ),
+				'message'   => __( '這次沒有讀到這張訂單的付款紀錄，付款沒有送出，也沒有扣款。請重新整理頁面後再結帳。', 'ys-cart-ecpay' ),
 			];
 		}
 
-		// 🔴 v0.3.0（#2G）：交易識別由核心的**穩定 operation key** 導出。
+		// 🔴 v0.3.0：交易識別由核心的**穩定 operation key** 導出。
 		//
 		// 舊版是 `'YS' . $order_id . 'T' . time()`：同一次付款嘗試每呼叫一次就得到
 		// 一個新的 MerchantTradeNo。只要 `process_payment()` 被重新進入——續作、
@@ -157,7 +162,7 @@ abstract class EcpayGatewayBase implements YSGatewayInterface {
 				'success'   => false,
 				'outcome'   => 'rejected_terminal',
 				'retryable' => false,
-				'message'   => __( '付款流程未正確開始（缺少交易識別），請重新整理後再試一次。', 'ys-cart-ecpay' ),
+				'message'   => __( '這次沒有產生綠界訂單編號，付款沒有送出，也沒有扣款。請重新整理頁面後再結帳，或改用其他付款方式。', 'ys-cart-ecpay' ),
 			];
 		}
 
@@ -183,7 +188,7 @@ abstract class EcpayGatewayBase implements YSGatewayInterface {
 				'message'   => $e->getMessage(),
 			];
 		} catch ( \RuntimeException $e ) {
-			// 🔴 R14/0.2.16：表單建構受 reader lease 保護——設定 commit 期間（或
+			// 🔴 v0.2.16：表單建構受 reader lease 保護——設定 commit 期間（或
 			// 前次 commit crash 未修復）丟例外＝本次未送出任何付款，可重試。
 			return [
 				'success'   => false,
@@ -254,7 +259,7 @@ abstract class EcpayGatewayBase implements YSGatewayInterface {
 				'success'   => false,
 				'outcome'   => 'rejected_terminal',
 				'retryable' => false,
-				'message'   => __( '付款商店身分無法確認，未交付付款要求。', 'ys-cart-ecpay' ),
+				'message'   => __( '綠界金流設定不完整，付款沒有送出，也沒有扣款。請改用其他付款方式。', 'ys-cart-ecpay' ),
 			];
 		}
 
@@ -282,7 +287,7 @@ abstract class EcpayGatewayBase implements YSGatewayInterface {
 				'success'   => false,
 				'outcome'   => 'rejected_terminal',
 				'retryable' => false,
-				'message'   => __( '付款資料寫入失敗，請重新整理後再試一次。', 'ys-cart-ecpay' ),
+				'message'   => __( '沒有收到付款資料寫入完成的回覆，付款沒有送出，也沒有扣款。請重新整理頁面後再付款一次，或改用其他付款方式。', 'ys-cart-ecpay' ),
 			];
 		}
 
@@ -296,7 +301,7 @@ abstract class EcpayGatewayBase implements YSGatewayInterface {
 
 	public function process_refund( int $order_id, float $amount, string $reason = '', array $context = [] ): array {
 		unset( $order_id, $amount, $reason, $context );
-		return [ 'success' => false, 'message' => __( '此版本尚未提供綠界退款功能。', 'ys-cart-ecpay' ) ];
+		return [ 'success' => false, 'message' => __( '這個綠界付款方式不能從本站退款，這次沒有送出退款。請到綠界後台處理退款。', 'ys-cart-ecpay' ) ];
 	}
 
 	public function supports_token(): bool {
@@ -305,7 +310,7 @@ abstract class EcpayGatewayBase implements YSGatewayInterface {
 
 	public function process_token_charge( int $subscription_id, float $override_amount = 0.0 ): array {
 		unset( $subscription_id, $override_amount );
-		return [ 'success' => false, 'message' => __( '綠界目前不支援訂閱扣款。', 'ys-cart-ecpay' ) ];
+		return [ 'success' => false, 'message' => __( '這個綠界付款方式不能自動扣款，這次沒有送出扣款。請改用人工付款。', 'ys-cart-ecpay' ) ];
 	}
 
 	public function get_settings_fields(): array {
@@ -313,7 +318,7 @@ abstract class EcpayGatewayBase implements YSGatewayInterface {
 	}
 
 	/**
-	 * 由核心的穩定 operation key 導出 MerchantTradeNo（v0.3.0，#2G）
+	 * 由核心的穩定 operation key 導出 MerchantTradeNo（v0.3.0）
 	 *
 	 * 綠界的 MerchantTradeNo 上限 20 個英數字元，而且對同一個商店必須永久唯一。
 	 * 兩個需求同時成立的方式是：**決定性地**從「這一次付款嘗試」導出。

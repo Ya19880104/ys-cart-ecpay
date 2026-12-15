@@ -38,6 +38,7 @@ namespace {
 		require_once $capability_file;
 	}
 	$root = str_replace( '\\', '/', dirname( __DIR__, 2 ) );
+	require_once $root . '/src/Support/EcpayAmount.php';
 	require_once $root . '/src/Support/Utf8Text.php';
 	require_once $root . '/src/Support/CheckMacValue.php';
 	require_once $root . '/src/Payment/EcpayPaymentClient.php';

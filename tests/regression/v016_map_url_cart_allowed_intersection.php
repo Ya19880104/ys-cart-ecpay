@@ -13,7 +13,8 @@
  *
  * 初版另有兩個缺口，一併涵蓋於此：
  *   1. 守門寫成 `0 === $order_id &&` 分流，而 order_id 直接取自請求且不驗訂單存在／
- *      擁有者／品項，任何非零值都能整段跳過守門。現改為端點直接拒收 order_id。
+ *      擁有者／品項，任何非零值都能整段跳過守門。現在後台以外一律拒收 order_id；後台帶了會先核對
+ *      管理員權限、訂單與物流方式（v102），守門仍照常執行。
  *   2. read_cart_items 把 handler 缺失／非陣列／例外全部轉成空陣列，而核心把空車視為
  *      「不限物流」，因此讀取失敗反而會簽發地圖表單。現以 null 表示讀取失敗並 fail-closed。
  *
@@ -26,7 +27,7 @@
  *   (f) 讀取失敗 → null 且守門 fail-closed
  *   (i) 契約：核心述詞／typed 讀取 API 缺席一律 fail-closed（不得 return true 相容舊核心）
  *   (g) 確定為空的購物車 → 空陣列（與讀取失敗分流），不限物流
- *   (h) 契約：拒收 order_id、守門無條件執行且早於 build_map_form_data、無分流殘留
+ *   (h) 契約：後台以外拒收 order_id、守門無條件執行且早於 build_map_form_data、無分流殘留
  *
  * Run: php tests/regression/v016_map_url_cart_allowed_intersection.php
  */
@@ -257,7 +258,7 @@ namespace {
         '(g) 確定為空的購物車回空陣列（非 null），不限物流'
     );
 
-    // (h) 契約：端點拒收 order_id，且守門無條件在 build_map_form_data 之前執行。
+    // (h) 契約：後台以外拒收 order_id，且守門無條件在 build_map_form_data 之前執行。
     //     初版以 `0 === $order_id` 分流，任何非零值都能跳過守門，而 order_id 取自
     //     請求、不驗訂單存在／擁有者／品項。此處明確斷言該分流已不存在。
     $src = str_replace("\r\n", "\n", (string) file_get_contents(dirname(__DIR__, 2) . '/src/Plugin.php'));
@@ -273,7 +274,7 @@ namespace {
         && ! str_contains($src, '0 === $order_id && ! $this->is_shipping_allowed_for_cart')
         && ! str_contains($src, '0 === $order_id &&')
         && str_contains($src, 'shipping_method_not_allowed'),
-        '(h) 非零 order_id 先被拒收、守門無條件執行且在 build_map_form_data 之前、無 order_id 分流殘留'
+        '(h) 後台以外的非零 order_id 先被拒收、守門無條件執行且在 build_map_form_data 之前、無 order_id 分流殘留'
     );
 
     // (i) 契約：核心述詞或 typed 讀取 API 缺席時必須 fail-closed。

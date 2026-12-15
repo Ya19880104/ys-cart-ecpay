@@ -21,11 +21,14 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 	/** 啟用自動退款的設定鍵（預設關閉）。 */
 	public const AUTO_REFUND_OPTION = 'ys_ec_ecpay_auto_refund_enabled';
 
+	/** 退款步驟（綠界 DoAction 的 Action）給店家看的名稱。 */
+	private const STEP_LABELS = [ 'E' => '取消關帳', 'N' => '取消授權', 'R' => '退刷' ];
+
 	/**
 	 * 宣告具自動金流退款能力（core v2.56.4 `YSGatewayRegistry::supports_auto_refund`
 	 * 的可選方法協定）——後台退款 UI 據此不顯示「訂單退款≠金流退款」警示。
 	 *
-	 * 🔴 v0.3.0（#2H）：**預設關閉，0.3.0 維持 record-only／manual-only。**
+	 * 🔴 v0.3.0：**預設關閉，0.3.0 維持 record-only／manual-only。**
 	 *
 	 * 舊版無條件回 true，於是核心真的會呼叫 DoAction——而
 	 * `docs/credit-refund-sandbox-gate.md` 明訂：在受控正式商店把
@@ -45,7 +48,7 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 	 * 信用卡退款（query-first 狀態機，CreditDetail/QueryTrade → DoAction）
 	 *
 	 * 僅信用卡 gateway 支援；ATM／超商依產品決策走人工退款（base 維持不支援）。
-	 * 設計要點（CODEX 終審 F2/F4 修正——依綠界官方流程）：
+	 * 設計要點（依綠界官方流程）：
 	 *   1. **query-first**：先取 gwsr（付款紀錄，缺則 QueryTradeInfo 補查）→
 	 *      CreditDetail/QueryTrade 查關帳狀態 → 依官方表選動作：
 	 *        已授權（authorized）→ N（僅全額；部分明確拒絕）
@@ -68,7 +71,7 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 
 		$order = YSOrder::find( $order_id );
 		if ( ! $order ) {
-			return self::reject( '訂單不存在。' );
+			return self::reject( '找不到這張訂單，這次沒有送出退款。請回訂單列表重新開啟訂單。' );
 		}
 
 		// ── 硬性 gate（全部在任何 network call 之前）─────────────────────────────
@@ -86,7 +89,7 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 		// 冪等鍵。core YSRefundHandler 各路徑皆提供；外部直呼缺 key 一律拒絕。
 		$request_id = (string) ( $context['refund_request_id'] ?? '' );
 		if ( '' === $request_id ) {
-			return self::reject( '缺少 refund_request_id（冪等鍵），已拒絕退款操作。' );
+			return self::reject( '這次退款沒有帶退款請求編號（refund_request_id），沒有送出退款。請重新整理訂單頁，再操作一次退款。' );
 		}
 
 		// 金額：canonical TWD 正整數，且不得超過可退餘額。
@@ -94,10 +97,10 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 		$refunded   = (float) ( $order->refunded_amount ?? 0 );
 		$refundable = $total - $refunded;
 		if ( ! EcpayPaymentClient::is_canonical_twd( $amount ) ) {
-			return self::reject( '退刷金額必須為正整數新台幣（綠界信用卡不接受小數），已拒絕操作。' );
+			return self::reject( '綠界信用卡的退款金額必須是大於 0 的整數（新台幣，不含小數），這次沒有送出退款。請修改退款金額後再操作一次。' );
 		}
 		if ( round( $amount, 2 ) > round( $refundable, 2 ) ) {
-			return self::reject( sprintf( '退刷金額不正確（可退餘額 %s）。', number_format( max( 0, $refundable ), 2 ) ) );
+			return self::reject( sprintf( '退款金額超過可退餘額（可退餘額 %s），這次沒有送出退款。請修改退款金額後再操作一次。', number_format( max( 0, $refundable ), 2 ) ) );
 		}
 		$amount_twd = (int) $amount;
 
@@ -105,13 +108,13 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 		// 「有沒有進行中的退款」這個問題得到錯誤的否定答案。
 		$payment_detail = OrderPaymentDetail::read( $order_id );
 		if ( null === $payment_detail ) {
-			return self::reject( '無法讀取訂單付款紀錄（欄位損壞或核心版本不符），已拒絕退款操作；請人工處理。' );
+			return self::reject( '這次沒有讀到這張訂單的付款紀錄，沒有送出退款。請重新整理訂單頁再操作一次；還是一樣時，請到綠界後台處理退款。' );
 		}
 
 		$trade_no          = (string) ( $payment_detail['trade_no'] ?? $order->gateway_trade_no ?? '' );
 		$merchant_trade_no = (string) ( $payment_detail['mer_trade_no'] ?? '' );
 		if ( '' === $trade_no || '' === $merchant_trade_no ) {
-			return self::reject( '找不到綠界交易識別碼，無法退刷（訂單可能非綠界信用卡付款）。' );
+			return self::reject( '這張訂單的付款紀錄裡沒有綠界交易編號或綠界訂單編號，這次沒有送出退款。請到綠界後台查看這筆付款，在綠界後台處理退款。' );
 		}
 
 		// v0.3.0：環境與商店身分必須與**建單當時**一致。設定被切換之後（stage↔live、
@@ -123,11 +126,11 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 		$now_merchant    = (string) ( $credentials['merchant_id'] ?? '' );
 
 		if ( '' === $charge_env || '' === $charge_merchant ) {
-			return self::reject( '此訂單未記錄建單時的綠界環境／商店代號（v0.3.0 之前建立），無法確認退款會送往同一個商店；請人工處理。' );
+			return self::reject( '這張訂單沒有記錄建立付款時的綠界環境與商店代號（0.3.0 之前建立的付款），這次沒有送出退款。請到綠界後台處理退款。' );
 		}
 		if ( $charge_env !== $now_env || $charge_merchant !== $now_merchant ) {
 			return self::reject( sprintf(
-				'綠界設定已與建單時不同（建單：%s／%s，目前：%s／%s），拒絕跨環境或跨商店退款；請切回原設定或人工處理。',
+				'目前的綠界設定和這張訂單付款時不同（付款時：%s／%s，目前：%s／%s），這次沒有送出退款。請把綠界設定改回付款時的環境和商店代號再操作一次，或到綠界後台處理退款。',
 				$charge_env,
 				$charge_merchant,
 				$now_env,
@@ -157,7 +160,7 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 		$query_problem = self::query_problem( $query, $merchant_trade_no, $trade_no );
 		if ( null !== $query_problem ) {
 			return self::reject( sprintf(
-				'無法採信綠界交易查詢結果（%s），卡別與關帳狀態都無法證明，已中止退款；請稍後重試或於綠界後台人工處理。',
+				'綠界的交易查詢沒有得到可以採用的結果，這次沒有送出退款。查詢時的訊息：%s請重新整理頁面，看過退款紀錄後再操作一次，或到綠界後台處理退款。',
 				sanitize_text_field( $query_problem )
 			) );
 		}
@@ -169,7 +172,7 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 			// 查詢成功但沒有 gwsr → 退回已持久化的值（webhook 當時寫下的同一筆事實）。
 			$gwsr = (string) ( $payment_detail['gwsr'] ?? $payment_detail['ecpay_gwsr'] ?? '' );
 		} else {
-			// 🔴 v0.3.0（#2G）：gwsr 落盤是**必要條件**，不再是 best-effort 快取。
+			// 🔴 v0.3.0：gwsr 落盤是**必要條件**，不再是 best-effort 快取。
 			//
 			// 舊版把它當快取：寫不進去只記一筆 warning 就繼續。但 gwsr 同時是身分
 			// 指紋的一部分，而 `identity_drift()` 現在要求每一次 CAS 都能在 detail
@@ -189,12 +192,12 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 					$cached->to_log_context()
 				) );
 
-				return self::reject( '無法保存綠界授權單號（gwsr），退款身分無法在後續每一步重新證明，已中止；未執行任何金流操作，請重試。' );
+				return self::reject( '沒有收到綠界授權單號（gwsr）寫入完成的回覆，這次沒有送出退款。請重新整理訂單頁再操作一次，或到綠界後台處理退款。' );
 			}
 		}
 
 		if ( '' === $gwsr ) {
-			return self::reject( '無法取得綠界授權單號（gwsr），無法判定關帳狀態；請於綠界後台人工處理退款。' );
+			return self::reject( '綠界的查詢回覆和這張訂單的付款紀錄裡都沒有授權單號（gwsr），這次沒有送出退款。請到綠界後台處理退款。' );
 		}
 
 		// ── 步驟 2：卡別 gate（分期／紅利／銀聯／無法證明 → 人工）─────────────
@@ -206,7 +209,7 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 		$program = self::classify_card_program( $payment_detail, $query_data );
 		if ( 'plain_credit' !== $program['type'] ) {
 			return self::reject( sprintf(
-				'此交易為 %s，自動退刷未涵蓋其官方規則，已導向人工處理（%s）。',
+				'這筆交易是%s，本站只會自動退一般信用卡的款項，這次沒有送出退款。請到綠界後台處理退款。（判斷依據：%s）',
 				$program['label'],
 				$program['reason']
 			) );
@@ -217,7 +220,7 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 		// v0.3.0：基準是**建單時實際送出的金額**，不是 $order->total。total 可能在
 		// 建單之後被改動，而且 `(int) round( total )` 會讓 1000.5 的訂單把 1001 元的
 		// 退款判成「全額」——那不是同一筆錢。
-		// 🔴 v0.3.0（#2G）：**禁止 string-cast alias**。
+		// 🔴 v0.3.0：**禁止 string-cast alias**。
 		//
 		// 舊版是 `(int) $payment_detail['ecpay_charged_amount']`。`(int)` 會把
 		// `'1000abc'` 變成 1000、把 `'1e3'` 變成 1、把超界字串**飽和**成
@@ -225,17 +228,17 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 		// 也是指紋的一部分。同一個值用不同轉型算出不同結果，指紋就不再證明任何事。
 		$charged_amount = CoreRefundAuthorization::canonical_int( $payment_detail['ecpay_charged_amount'] ?? null );
 		if ( null === $charged_amount || $charged_amount <= 0 ) {
-			return self::reject( '此訂單未記錄可解讀的實際請款金額，無法判定全額／部分退款；請人工處理。' );
+			return self::reject( '這張訂單的付款紀錄沒有可用的實際請款金額，這次沒有送出退款。請到綠界後台處理退款。' );
 		}
 		if ( $amount_twd > $charged_amount ) {
-			return self::reject( sprintf( '退刷金額超過實際請款金額（請款 %d 元）。', $charged_amount ) );
+			return self::reject( sprintf( '退款金額超過實際請款金額（請款 %d 元），這次沒有送出退款。請修改退款金額後再操作一次。', $charged_amount ) );
 		}
 		$is_full = $amount_twd === $charged_amount;
 
 		// ── 步驟 4：查關帳狀態（唯讀；查詢失敗＝未動錢，可安全重試）──────────
 		$close = $client->query_credit_close_status( $gwsr, $charged_amount );
 		if ( 'unknown' === ( $close['state'] ?? 'unknown' ) ) {
-			return self::reject( '無法確認交易關帳狀態（' . (string) ( $close['message'] ?? '' ) . '），已中止退款操作；請稍後重試或於綠界後台人工處理。' );
+			return self::reject( '沒有查到這筆交易的關帳狀態，這次沒有送出退款。查詢時的訊息：' . sanitize_text_field( (string) ( $close['message'] ?? '' ) ) . '請重新整理頁面，看過退款紀錄後再操作一次，或到綠界後台處理退款。' );
 		}
 
 		// ── 步驟 5：依官方狀態機決定動作序列 ────────────────────────────────
@@ -243,7 +246,7 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 			case 'authorized':
 			case 'cancelled': // 操作取消 → 依官方流程執行 N（僅全額）
 				if ( ! $is_full ) {
-					return self::reject( '此交易尚未請款（已授權／前次操作已取消），僅支援全額取消授權；請以全額退款處理。' );
+					return self::reject( '這筆交易還沒有請款（已授權，或前次操作已取消），只能全額取消授權，這次沒有送出退款。請把退款金額改為全額再操作一次。' );
 				}
 				$plan = [ 'N' ];
 				break;
@@ -264,7 +267,7 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 			// v0.3.0：綁定建單身分——同一筆 request_id 若在設定切換後重放，指紋就對不上。
 			'merchant_id'       => $charge_merchant,
 			'environment'       => $charge_env,
-			// #2F：請款金額也是身分的一部分（退款上界的依據）。
+			// 請款金額也是身分的一部分（退款上界的依據）。
 			'charged_amount'    => $charged_amount,
 		];
 
@@ -321,7 +324,7 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 
 				// (a) 同一請求已成功 → 冪等重放。
 				//
-				// 🔴 v0.3.0（#2G）：「status 是 done」遠遠不足以宣告冪等成功。
+				// 🔴 v0.3.0：「status 是 done」遠遠不足以宣告冪等成功。
 				//
 				// 冪等的意義是「這一次要做的事，先前**完全**做完了」。一筆
 				// `status=done` 卻只執行了 E（漏了 N）、或缺 operations 歷史、或沒有
@@ -348,7 +351,12 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 				//     涵蓋 UI 逾時換新 UUID、core pending TTL 過期換號等所有路徑。
 				foreach ( $ledger as $frozen_id => $frozen ) {
 					if ( 'pending' === ( $frozen['status'] ?? '' ) ) {
-						$decision = [ 'action' => 'frozen', 'frozen_id' => (string) $frozen_id ];
+						$decision = [
+							'action'          => 'frozen',
+							'frozen_id'       => (string) $frozen_id,
+							// 這次的請求本身也還沒有結果時，不得說它沒有送到綠界。
+							'request_pending' => 'pending' === ( $existing['status'] ?? '' ),
+						];
 						return null;
 					}
 				}
@@ -381,7 +389,7 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 		if ( 'idempotent_replay' === $action ) {
 			$entry = is_array( $decision['entry'] ?? null ) ? $decision['entry'] : [];
 
-			// 🔴 v0.3.0（#2G）：**禁止 fallback**。
+			// 🔴 v0.3.0：**禁止 fallback**。
 			//
 			// 舊版是 `'' !== $replay ? $replay : ( $entry['trade_no'] ?? $trade_no )`。
 			// 那個 fallback 把兩個語意完全不同的值混成一個：`response_trade_no` 是
@@ -393,13 +401,13 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 			// 因為這個回傳值會被核心當成退款憑據存進帳本。
 			$replay_trade_no = $entry['response_trade_no'] ?? null;
 			if ( ! is_string( $replay_trade_no ) || '' === $replay_trade_no ) {
-				return self::reject( '既有的退款紀錄缺少綠界確認的交易編號，無法作為冪等重放的依據；請人工核對後處理。' );
+				return self::reject( '先前的退款紀錄標為完成，但沒有綠界回覆的退款交易編號，這次沒有送出退款。請到綠界後台核對這筆退款。' );
 			}
 
 			return [
 				'success'        => true,
 				'transaction_id' => $replay_trade_no,
-				'message'        => '（冪等重放：此退刷請求先前已成功）',
+				'message'        => '（這筆退款先前已經完成，這次沒有重複送出）',
 			];
 		}
 
@@ -416,71 +424,100 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 				'success' => false,
 				'outcome' => 'indeterminate',
 				'message' => sprintf(
-					'既有的退款紀錄標為完成，但內容不完整（%s）：無法證明這筆退款真的執行完畢，'
-						. '已拒絕回報成功。請於綠界後台確認實際狀態後人工核定。',
+					'先前的退款紀錄標為完成，但內容不完整（%s），這次沒有送出退款。請到綠界後台核對這筆退款。',
 					sanitize_text_field( $problem )
+				) . self::done_incomplete_instruction( $order_id, $request_id ),
+				'frozen_message' => self::frozen_message(
+					'先前的退款紀錄標為完成，但內容不完整，這次沒有送出退款。請先到綠界後台查這筆有沒有退成功。',
+					self::done_incomplete_instruction( $order_id, $request_id )
 				),
 			];
 		}
 
 		if ( 'fingerprint_mismatch' === $action ) {
-			return self::reject( '退款請求的交易指紋與既有紀錄不符（request_id 可能重複使用），已拒絕操作；請人工核對後處理。' );
+			return self::reject( '這個退款請求編號先前已經有一筆紀錄，但金額或綠界交易資料和這次不同，這次沒有送出退款。請重新整理訂單頁，核對退款紀錄；要另外退款時，重新建立一筆退款。' );
 		}
 
 		if ( 'no_core_request' === $action ) {
-			return self::reject( '核心沒有這筆退款請求的紀錄（_ys_refund_finalization），已拒絕操作——退款必須由核心退款流程發起。' );
+			return self::reject( 'YS CART 沒有這筆退款請求的紀錄，這次沒有送出退款。請重新整理訂單頁，從訂單頁重新操作退款。' );
 		}
 		if ( 'core_gateway_mismatch' === $action ) {
-			return self::reject( '核心紀錄的 gateway 與本外掛不符，已拒絕操作；請人工核對（可能是 request_id 撞號）。' );
+			return self::reject( 'YS CART 記錄的這筆退款不是綠界信用卡的退款，這次沒有送出退款。請重新整理訂單頁，核對這張訂單的付款方式和退款紀錄。' );
 		}
 		if ( 'core_amount_mismatch' === $action ) {
-			return self::reject( '退款金額與核心紀錄不符，已拒絕操作；請人工核對後處理。' );
+			return self::reject( '退款金額和 YS CART 記錄的不同，這次沒有送出退款。請重新整理訂單頁，核對退款紀錄後再操作一次。' );
 		}
 		if ( 'core_not_submitting' === $action ) {
 			$status = is_array( $decision ) ? (string) ( $decision['status'] ?? '?' ) : '?';
 			return self::reject( sprintf(
-				'核心退款請求目前為「%s」而非 submitting，已拒絕操作——只有正在送出中的請求可以觸發金流動作。',
+				'YS CART 記錄的這筆退款狀態是「%s」，不是正在送出（submitting），這次沒有送出退款。請重新整理訂單頁，看過退款紀錄後再操作一次。',
 				sanitize_text_field( $status )
 			) );
 		}
 		if ( 'identity_drift' === $action ) {
 			$field = is_array( $decision ) ? (string) ( $decision['field'] ?? '' ) : '';
 			return self::reject( sprintf(
-				'訂單的綠界交易身分在退款準備期間被改動（%s），已中止；未送出任何金流動作，請人工核對後重試。',
+				'付款紀錄裡的綠界交易資料和開始退款時讀到的不同（%s），這次沒有送出退款。請重新整理訂單頁，核對付款紀錄和退款紀錄後再操作一次。',
 				sanitize_text_field( $field )
 			) );
 		}
 		if ( 'core_flag_unreadable' === $action ) {
 			$flag = is_array( $decision ) ? (string) ( $decision['flag'] ?? '?' ) : '?';
 			return self::reject( sprintf(
-				'核心退款紀錄的旗標「%s」無法解讀（非 bool／0／1），已拒絕操作；請人工核對後處理。',
+				'YS CART 退款紀錄的「%s」欄位格式不對，這次沒有送出退款。請先到綠界後台核對這張訂單有沒有退款，再處理這筆退款。',
 				sanitize_text_field( $flag )
 			) );
 		}
 		if ( 'core_amount_unreadable' === $action ) {
-			return self::reject( '核心退款紀錄的金額欄位無法解讀為整數，已拒絕操作；請人工核對後處理。' );
+			return self::reject( 'YS CART 退款紀錄的金額不是整數，這次沒有送出退款。請先到綠界後台核對這張訂單有沒有退款，再處理這筆退款。' );
 		}
 		if ( 'core_finalized' === $action ) {
-			return self::reject( '核心退款請求已核定完成，不得再送出金流動作。' );
+			return self::reject( 'YS CART 已經把這筆退款記為處理完成，這次沒有送出退款。請重新整理訂單頁，查看退款紀錄。' );
 		}
 		if ( 'core_provider_done' === $action ) {
-			return self::reject( '核心已標記此請求由 provider 完成，不得重複送出。' );
+			return self::reject( 'YS CART 已經記下這筆退款由綠界完成，這次沒有送出退款。請重新整理訂單頁，查看退款紀錄。' );
 		}
 		if ( 'core_record_only' === $action ) {
-			return self::reject( '此為人工記錄型退款（record-only，未經金流），不得送出 DoAction。' );
+			return self::reject( '這是只記在訂單上、不經過綠界的退款，這次沒有送出退款。要退回信用卡時，請到綠界後台處理退款。' );
 		}
 		if ( 'exceeds_remaining' === $action ) {
 			$already = is_array( $decision ) ? (int) ( $decision['already'] ?? 0 ) : 0;
-			return self::reject( sprintf( '退款金額超過剩餘可退額度（已退 %d 元／請款 %d 元）。', $already, $charged_amount ) );
+			return self::reject( sprintf( '退款金額超過剩餘可退額度（已退 %d 元／請款 %d 元），這次沒有送出退款。請修改退款金額後再操作一次。', $already, $charged_amount ) );
 		}
 
 		if ( 'frozen' === $action ) {
-			$frozen_id = is_array( $decision ) ? (string) ( $decision['frozen_id'] ?? '' ) : '';
+			$frozen_id = (string) ( $decision['frozen_id'] ?? '' );
+			$resolve   = self::resolve_instruction( $order_id, $frozen_id );
+			$message   = sprintf(
+				'這張訂單先前有一筆退款還沒有記下結果（請求 %s），本單退款已凍結，這次沒有送出退款。請到綠界後台核對先前那一筆退款。',
+				sanitize_text_field( $frozen_id )
+			) . $resolve;
+
+			if ( empty( $decision['request_pending'] ) ) {
+				// 這次的請求沒有送到綠界，但 YS CART 會把它和先前那一筆一起凍結，要另外記成沒有完成。
+				$abort_this = CoreRefundAuthorization::resolve_command( $order_id, $request_id, 'aborted' );
+				if ( null === $abort_this ) {
+					$message .= '這次的退款要求沒有送到綠界，但這次的' . CoreRefundAuthorization::BAD_REQUEST_ID;
+					if ( CoreRefundAuthorization::BAD_REQUEST_ID !== $resolve ) {
+						$resolve .= '這次的' . CoreRefundAuthorization::BAD_REQUEST_ID;
+					}
+				} else {
+					$message .= sprintf( '這次的退款要求沒有送到綠界，請主機管理者再執行 %s。', $abort_this );
+					if ( CoreRefundAuthorization::BAD_REQUEST_ID !== $resolve ) {
+						// 訂單頁最多 300 字，這裡只寫要改指令的哪兩個地方。
+						$resolve .= sprintf( '再把請求編號換成這次的 %s、paid 換成 aborted 執行一次。', $request_id );
+					}
+				}
+			}
+
 			return [
 				'success' => false,
 				'outcome' => 'indeterminate',
-				'message' => '此訂單有一筆結果未明的退款請求（' . sanitize_text_field( $frozen_id ) . '）凍結中：'
-					. '為避免重複退款，已拒絕所有新的退款操作；請先於綠界後台確認該筆實際狀態並人工核定後再試。',
+				'message' => $message,
+				'frozen_message' => self::frozen_message(
+					'先前有一筆退款還沒有記下結果，這次沒有送出退款。請先到綠界後台查先前那一筆有沒有退成功。',
+					$resolve
+				),
 			];
 		}
 
@@ -494,7 +531,7 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 				$reservation->to_log_context()
 			) );
 
-			return self::reject( '退款請求無法持久化（冪等防線寫入失敗），已中止；未執行任何金流操作，請重試。' );
+			return self::reject( '沒有收到這筆退款紀錄寫入完成的回覆，這次沒有送出退款。請重新整理訂單頁，看過退款紀錄後再操作一次。' );
 		}
 
 		// ── 步驟 7：依序執行；每一步成功後**先落盤再送下一步** ──────────────
@@ -514,7 +551,7 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 			$op_token = self::operation_token( $request_id, $step, count( $executed ) );
 			$sent_at  = current_time( 'mysql' );
 
-			// 🔴 #2F：每一步都 append 到 `operations`，而不是覆寫單一 token。
+			// 🔴 每一步都 append 到 `operations`，而不是覆寫單一 token。
 			//
 			// E→N 這類多步流程覆寫之後，人工核定時只看得到最後一步——「E 到底送
 			// 出去了沒」變成無法回答的問題，而那正是決定要不要補 N 的依據。
@@ -553,15 +590,22 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 						'success' => false,
 						'outcome' => 'indeterminate',
 						'message' => sprintf(
-							'已執行 %s，但下一步（%s）的送出前紀錄寫不進去，已中止並凍結本單退款；'
-								. '請於綠界後台確認實際狀態後人工核定。',
+							'綠界已經接受 %s，但沒有收到下一步（%s）送出前紀錄寫入完成的回覆，所以下一步沒有送到綠界。請不要再退一次。本單退款已凍結，請到綠界後台核對這筆交易。',
 							implode( ',', $executed ),
 							$step
+						) . self::resolve_instruction( $order_id, $request_id ),
+						'frozen_message' => self::frozen_message(
+							sprintf(
+								'退款要分兩步，綠界已經接受%s，下一步（%s）沒有送到綠界。請不要再退一次，先到綠界後台查這筆有沒有退成功。',
+								strtr( implode( '、', $executed ), self::STEP_LABELS ),
+								strtr( $step, self::STEP_LABELS )
+							),
+							self::resolve_instruction( $order_id, $request_id )
 						),
 					];
 				}
 
-				return self::reject( '退款送出前的紀錄無法持久化，已中止；未執行任何金流操作，請重試。' );
+				return self::reject( '沒有收到退款送出前紀錄寫入完成的回覆，這次沒有送出退款。請重新整理訂單頁，看過退款紀錄後再操作一次。' );
 			}
 
 			// 🔴 v0.3.0：`executed` 只記**成功**的步驟。舊版在取得結果之前就把 step
@@ -570,10 +614,11 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 			// 失敗於哪一步。
 			$result           = $client->do_action_refund( $merchant_trade_no, $trade_no, (float) $amount_twd, $step );
 			$attempted        = array_merge( $executed, [ $step ] );
+			$reply            = self::reply_facts( $result );
 
-			// 🔴 v0.3.0（#2G）：每一步的**結果**也 append 一筆不可變事件。
+			// 🔴 v0.3.0：每一步的**結果**也 append 一筆不可變事件。
 			//
-			// #2F 只寫 `sent`。回應是什麼、是被明確拒絕還是傳輸中斷、綠界回了哪個
+			// 較早的修正只寫 `sent`。回應是什麼、是被明確拒絕還是傳輸中斷、綠界回了哪個
 			// RtnCode——全都只在 log 檔裡，而人工核定看的是訂單。
 			//
 			// 三個分支共用同一次寫入，因此無論走哪一條路都留得下同一組事實。
@@ -589,7 +634,8 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 				'attempted' => implode( ',', $attempted ),
 				'executed'  => implode( ',', $executed ),
 				'rtn_code'  => (string) ( $result['data']['RtnCode'] ?? '' ),
-				'rtn_msg'   => Utf8Text::truncate( (string) ( $result['message'] ?? '' ), 300 ),
+				'rtn_msg'   => Utf8Text::truncate( $reply['rtn_msg'], 300 ),
+				'note'      => Utf8Text::truncate( $reply['note'], 300 ),
 				'response_trade_no' => is_string( $result['data']['TradeNo'] ?? null )
 					? (string) $result['data']['TradeNo']
 					: '',
@@ -602,13 +648,21 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 				self::note_attempt( $order_id, $request_id, [
 					'executed'       => implode( ',', $executed ),
 					'attempted_step' => $step,
-					'note'           => '結果未明（' . (string) ( $result['message'] ?? '' ) . '）',
-				], $fingerprint, '結果未明註記' );
+					'note'           => '向綠界送出退款要求時，沒有收到可以採用的結果：' . (string) ( $result['message'] ?? '' ),
+				], $fingerprint, '沒有收到退款結果註記' );
 
 				return [
 					'success' => false,
 					'outcome' => 'indeterminate',
-					'message' => '退款請求結果未明（傳輸中斷），為避免重複退款已凍結此請求；請先於綠界後台確認實際狀態，再人工核定。',
+					// 安全指示放前面、查詢細節放後面：核心存下來時可能只留前面的字。
+					'message' => '向綠界送出退款要求時，沒有收到可以採用的結果，請不要再退一次。本單退款已凍結，請到綠界後台核對這筆退款。'
+						. self::resolve_instruction( $order_id, $request_id )
+						. sanitize_text_field( (string) ( $result['message'] ?? '' ) ),
+					'frozen_message' => self::frozen_message(
+						'向綠界送出退款要求時，沒有收到可以採用的結果。請不要再退一次，先到綠界後台查這筆有沒有退成功。',
+						self::resolve_instruction( $order_id, $request_id ),
+						sanitize_text_field( (string) ( $result['message'] ?? '' ) )
+					),
 				];
 			}
 
@@ -626,7 +680,7 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 						'attempted_step' => $step,
 						'failed_step'    => $step,
 						'rtn_code'       => (string) ( $result['data']['RtnCode'] ?? '' ),
-						'rtn_msg'        => (string) ( $result['message'] ?? '' ),
+						'rtn_msg'        => $reply['rtn_msg'],
 						'note'           => sprintf(
 							'部分完成：%s 成功、%s 失敗（%s）',
 							implode( ',', $prior_steps ),
@@ -647,11 +701,18 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 						'success' => false,
 						'outcome' => 'indeterminate',
 						'message' => sprintf(
-							'退款部分完成（已執行 %s，%s 失敗）：前置步驟已改變綠界端交易狀態，'
-								. '不得重送完整流程。本單退款已凍結，請於綠界後台確認實際狀態後以 '
-								. 'wp ys-cart refund-finalization resolve 人工核定。',
+							'退款部分完成：綠界已經接受 %s，但 %s 沒有完成。請不要再退一次。本單退款已凍結，請到綠界後台核對這筆交易。',
 							implode( ',', $prior_steps ),
 							$step
+						) . self::resolve_instruction( $order_id, $request_id ),
+						'frozen_message' => self::frozen_message(
+							sprintf(
+								'退款要分兩步，綠界已經接受%s，但%s沒有完成。請不要再退一次，先到綠界後台查這筆有沒有退成功。',
+								strtr( implode( '、', $prior_steps ), self::STEP_LABELS ),
+								strtr( $step, self::STEP_LABELS )
+							),
+							self::resolve_instruction( $order_id, $request_id ),
+							'' === $reply['rtn_msg'] ? '' : '綠界回覆的內容：「' . sanitize_text_field( $reply['rtn_msg'] ) . '」。'
 						),
 					];
 				}
@@ -663,7 +724,8 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 					'attempted_step' => $step,
 					'failed_step'    => $step,
 					'rtn_code'       => (string) ( $result['data']['RtnCode'] ?? '' ),
-					'rtn_msg'        => (string) ( $result['message'] ?? '' ),
+					'rtn_msg'        => $reply['rtn_msg'],
+					'note'           => $reply['note'],
 				], $fingerprint, 'failed' );
 
 				if ( ! $marked ) {
@@ -672,7 +734,7 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 					return self::indeterminate_persist_failure( $order_id, $request_id, 'failed' );
 				}
 
-				return self::reject( '綠界退款失敗（動作 ' . $step . '）：' . (string) ( $result['message'] ?? '未知錯誤' ) );
+				return self::reject( self::refund_not_accepted_message( $step, $result ) );
 			}
 
 			// 🔴 E→N 這類多步流程：本步成功後必須**先 durable 記錄**才可送下一步。
@@ -711,13 +773,19 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 			] );
 
 			self::note_attempt( $order_id, $request_id, [
-				'note' => '綠界回應 TradeNo 缺失或不符，無法驗證，已凍結待人工核定',
+				'note' => '綠界回覆退款成功，但回覆的交易編號（TradeNo）空白或和這張訂單不符。本單退款已凍結，請到綠界後台核對這筆退款。'
+					. self::resolve_instruction( $order_id, $request_id ),
 			], $fingerprint, 'TradeNo 身分異常註記' );
 
 			return [
 				'success' => false,
 				'outcome' => 'indeterminate',
-				'message' => '綠界回應成功但交易編號（TradeNo）缺失或不符，無法驗證這筆退款；本單退款已凍結，請於綠界後台確認後人工核定。',
+				'message' => '綠界回覆退款成功，但回覆的交易編號（TradeNo）空白或和這張訂單不符。退款要求已經送到綠界，請不要再退一次。本單退款已凍結，請到綠界後台核對這筆退款。'
+					. self::resolve_instruction( $order_id, $request_id ),
+				'frozen_message' => self::frozen_message(
+					'綠界回覆退款成功，但回覆的交易編號空白或和這張訂單不符。請不要再退一次，先到綠界後台查這筆有沒有退成功。',
+					self::resolve_instruction( $order_id, $request_id )
+				),
 			];
 		}
 
@@ -744,7 +812,7 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 	}
 
 	/**
-	 * 一筆 `status=done` 的 entry 是否真的「做完了」？（v0.3.0，#2G）
+	 * 一筆 `status=done` 的 entry 是否真的「做完了」？（v0.3.0）
 	 *
 	 * 🔴 冪等重放會讓核心**結案**：它會把訂單標成已退款、把金額寫進帳、不再有任何
 	 * 機制回來核對。所以「先前已成功」這個結論必須有完整證據，而不是一個狀態字串。
@@ -769,7 +837,7 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 		$entry_plan = $entry['plan'] ?? null;
 		if ( ! is_string( $entry_plan ) || $entry_plan !== $expected_plan ) {
 			return sprintf(
-				'plan 不符（紀錄 %s／本次 %s）',
+				'退款步驟和這次算出的不同（紀錄 %s／這次 %s）',
 				is_scalar( $entry_plan ) ? (string) $entry_plan : gettype( $entry_plan ),
 				$expected_plan
 			);
@@ -778,7 +846,7 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 		$executed = $entry['executed'] ?? null;
 		if ( ! is_string( $executed ) || $executed !== $expected_plan ) {
 			return sprintf(
-				'executed 與 plan 不一致（executed %s／plan %s）',
+				'完成的步驟和計畫不同（完成 %s／計畫 %s）',
 				is_scalar( $executed ) ? (string) $executed : gettype( $executed ),
 				$expected_plan
 			);
@@ -786,17 +854,17 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 
 		$operations = $entry['operations'] ?? null;
 		if ( ! is_array( $operations ) || ! array_is_list( $operations ) ) {
-			return 'operations 歷史缺失或格式異常';
+			return '沒有步驟紀錄，或步驟紀錄格式不對';
 		}
 
 		foreach ( $plan as $index => $step ) {
 			$op = $operations[ $index ] ?? null;
 			if ( ! is_array( $op ) ) {
-				return sprintf( 'operations 缺少第 %d 步（%s）', $index + 1, $step );
+				return sprintf( '缺少第 %d 步（%s）的紀錄', $index + 1, $step );
 			}
 			if ( ( $op['step'] ?? null ) !== $step ) {
 				return sprintf(
-					'operations 第 %d 步不符（紀錄 %s／計畫 %s）',
+					'第 %d 步的紀錄不符（紀錄 %s／計畫 %s）',
 					$index + 1,
 					is_scalar( $op['step'] ?? null ) ? (string) $op['step'] : gettype( $op['step'] ?? null ),
 					$step
@@ -805,21 +873,21 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 			foreach ( [ 'token', 'sent_at' ] as $field ) {
 				$value = $op[ $field ] ?? null;
 				if ( ! is_string( $value ) || '' === $value ) {
-					return sprintf( 'operations 第 %d 步缺少 %s', $index + 1, $field );
+					return sprintf( '第 %d 步的紀錄缺少 %s', $index + 1, $field );
 				}
 			}
 		}
 
 		$response_trade_no = $entry['response_trade_no'] ?? null;
 		if ( ! is_string( $response_trade_no ) || '' === $response_trade_no ) {
-			return '缺少綠界確認的交易編號（response_trade_no）';
+			return '沒有綠界回覆的退款交易編號（response_trade_no）';
 		}
 
 		return null;
 	}
 
 	/**
-	 * 這一筆 attempt 的交易身分是否仍與 detail 的**當下值**一致？（v0.3.0，#2F）
+	 * 這一筆 attempt 的交易身分是否仍與 detail 的**當下值**一致？（v0.3.0）
 	 *
 	 * 🔴 交易證據（trade_no、mer_trade_no、gwsr、商店、環境、請款金額）是在
 	 * `process_refund()` 開頭讀一次的。CAS 重試時只重驗核心 ledger，這些**完全
@@ -835,7 +903,7 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 	 * @return string|null null＝一致；否則是漂移的欄位說明
 	 */
 	private static function identity_drift( array $detail, array $fingerprint ): ?string {
-		// 🔴 v0.3.0（#2G）：每一個身分欄位都必須 **typed-present**。
+		// 🔴 v0.3.0：每一個身分欄位都必須 **typed-present**。
 		//
 		// 舊版的兩條寬鬆規則各自製造一個洞：
 		//   1. `(string)` 轉型——`null`、`0`、`false` 都會變成看得下去的值
@@ -857,41 +925,41 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 
 			// 期望值本身不是非空字串 → 指紋在建立時就不合格，不得放行。
 			if ( ! is_string( $expected ) || '' === $expected ) {
-				return sprintf( '%s（指紋缺值）', $key );
+				return sprintf( '%s（退款開始時沒有值）', $key );
 			}
 
 			if ( ! is_string( $current ) || '' === $current ) {
 				return sprintf(
-					'%s（指紋 %s／當下 %s）',
+					'%s（退款開始時 %s／現在 %s）',
 					$key,
 					$expected,
-					null === $current ? '缺' : gettype( $current )
+					null === $current ? '沒有值' : gettype( $current )
 				);
 			}
 
 			if ( ! hash_equals( $expected, $current ) ) {
-				return sprintf( '%s（指紋 %s／當下 %s）', $key, $expected, $current );
+				return sprintf( '%s（退款開始時 %s／現在 %s）', $key, $expected, $current );
 			}
 		}
 
 		// 請款金額：退款金額的上界依據，改變了就不能沿用原本的判定。
 		//
-		// 🔴 #2G：指紋端也必須 typed-present。舊版的 `null !== $charged_exp` 讓
+		// 🔴 指紋端也必須 typed-present。舊版的 `null !== $charged_exp` 讓
 		// 「指紋根本沒有這個欄位」變成跳過檢查——而缺欄位的指紋正是最該擋下的那種。
 		$charged_exp = $fingerprint['charged_amount'] ?? null;
 		if ( ! is_int( $charged_exp ) || $charged_exp <= 0 ) {
 			return sprintf(
-				'charged_amount（指紋 %s）',
-				null === $charged_exp ? '缺' : gettype( $charged_exp )
+				'charged_amount（退款開始時 %s）',
+				null === $charged_exp ? '沒有值' : gettype( $charged_exp )
 			);
 		}
 
 		$charged_now = CoreRefundAuthorization::canonical_int( $detail['ecpay_charged_amount'] ?? null );
 		if ( $charged_now !== $charged_exp ) {
 			return sprintf(
-				'charged_amount（指紋 %d／當下 %s）',
+				'charged_amount（退款開始時 %d／現在 %s）',
 				$charged_exp,
-				null === $charged_now ? '無法解讀' : (string) $charged_now
+				null === $charged_now ? '沒有值或格式不對' : (string) $charged_now
 			);
 		}
 
@@ -913,19 +981,19 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 	 */
 	private static function query_problem( array $query, string $merchant_trade_no, string $trade_no ): ?string {
 		if ( true !== ( $query['success'] ?? null ) ) {
-			return (string) ( $query['message'] ?? '查詢未成功' );
+			return (string) ( $query['message'] ?? '沒有得到綠界的查詢結果。' );
 		}
 
 		if ( true !== ( $query['mac_verified'] ?? null ) ) {
-			return 'CheckMacValue 未驗證通過（無法證明回應來源）';
+			return '綠界回覆的檢查碼（CheckMacValue）沒有通過核對。';
 		}
 
 		$data = $query['data'] ?? null;
 		if ( ! is_array( $data ) ) {
-			return '回應內容格式異常';
+			return '綠界回覆的內容格式不對。';
 		}
 
-		// 🔴 v0.3.0（#2G）：**授權身分用 raw bytes 逐位元比較，不做任何正規化。**
+		// 🔴 v0.3.0：**授權身分用 raw bytes 逐位元比較，不做任何正規化。**
 		//
 		// CheckMacValue 的計算允許——而且必須——依綠界的正規化規則（URL encode 的
 		// 大小寫、特定字元的替換）。那是**驗簽**的需要。
@@ -937,24 +1005,112 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 		$resp_mtn = $data['MerchantTradeNo'] ?? null;
 		if ( ! is_string( $resp_mtn ) || '' === $resp_mtn || ! hash_equals( $merchant_trade_no, $resp_mtn ) ) {
 			return sprintf(
-				'MerchantTradeNo 不符（回應 %s）',
+				'綠界回覆的訂單編號（MerchantTradeNo）和這次查詢不符（回覆 %s）。',
 				is_scalar( $resp_mtn ) ? sanitize_text_field( (string) $resp_mtn ) : gettype( $resp_mtn )
 			);
 		}
 
-		// 🔴 #2F：TradeNo 必須**存在**且相符。
+		// 🔴 TradeNo 必須**存在**且相符。
 		//
 		// 舊版只在「有值時」比對：MAC 正確、MerchantTradeNo 正確、但 TradeNo 缺
 		// 失的回應仍可授權退款——而 TradeNo 正是我們要送去 DoAction 的識別碼。
 		$resp_tn = $data['TradeNo'] ?? null;
 		if ( ! is_string( $resp_tn ) || '' === $resp_tn ) {
-			return '回應未帶 TradeNo（無法證明是同一筆交易）';
+			return '綠界的回覆沒有交易編號（TradeNo）。';
 		}
 		if ( '' === $trade_no || ! hash_equals( $trade_no, $resp_tn ) ) {
-			return sprintf( 'TradeNo 不符（回應 %s）', sanitize_text_field( $resp_tn ) );
+			return sprintf( '綠界回覆的交易編號（TradeNo）和這張訂單不符（回覆 %s）。', sanitize_text_field( $resp_tn ) );
 		}
 
 		return null;
+	}
+
+	/**
+	 * 第一步退款沒有成功時給店家看的說明。
+	 *
+	 * 有回應資料＝綠界收到這一步並明確拒絕，附上綠界回覆的原文；沒有回應資料＝送出前就停，訊息是本站自己的說明。
+	 *
+	 * @param array<string,mixed> $result do_action_refund() 的結果
+	 */
+	private static function refund_not_accepted_message( string $step, array $result ): string {
+		$data = $result['data'] ?? null;
+		if ( ! is_array( $data ) ) {
+			return sprintf( '這次沒有送出退款（動作 %1$s）。%2$s', $step, sanitize_text_field( (string) ( $result['message'] ?? '' ) ) );
+		}
+
+		$reply = is_scalar( $data['RtnMsg'] ?? null ) ? sanitize_text_field( (string) $data['RtnMsg'] ) : '';
+
+		return sprintf(
+			'綠界沒有接受這次退款（動作 %1$s，RtnCode %2$s）。%3$s請到綠界後台核對這筆交易後再操作一次，或直接在綠界後台處理退款。',
+			$step,
+			is_scalar( $data['RtnCode'] ?? null ) ? sanitize_text_field( (string) $data['RtnCode'] ) : '',
+			'' === $reply ? '綠界沒有附上原因。' : '綠界回覆的內容：「' . $reply . '」。'
+		);
+	}
+
+	/**
+	 * 把綠界回覆的原文和本站的說明分開：rtn_msg 只放綠界回覆的 RtnMsg（沒有附上就留空），本站的說明放 note。
+	 *
+	 * @param array<string,mixed> $result do_action_refund() 的結果
+	 * @return array{rtn_msg:string, note:string}
+	 */
+	private static function reply_facts( array $result ): array {
+		$reply   = $result['data']['RtnMsg'] ?? null;
+		$reply   = is_scalar( $reply ) ? (string) $reply : '';
+		$message = (string) ( $result['message'] ?? '' );
+
+		return [
+			'rtn_msg' => $reply,
+			'note'    => $message === $reply ? '' : $message,
+		];
+	}
+
+	/**
+	 * 退款凍結時接在說明後面的下一步：核對綠界後台之後，請主機管理者執行的完整指令。
+	 *
+	 * YS CART 訂單頁的退款核對按鈕不處理綠界的退款，只能用這個指令；執行後本外掛的凍結會一起解除。
+	 * 請求編號格式不對時不組指令（CoreRefundAuthorization::resolve_command()）。
+	 */
+	private static function resolve_instruction( int $order_id, string $request_id ): string {
+		$command = CoreRefundAuthorization::resolve_command( $order_id, $request_id, 'paid' );
+		if ( null === $command ) {
+			return CoreRefundAuthorization::BAD_REQUEST_ID;
+		}
+
+		return sprintf( '綠界後台已經完成這筆退款（或取消授權）時，請主機管理者執行 %s；沒有完成時，把指令裡的 paid 改成 aborted 再執行。', $command );
+	}
+
+	/**
+	 * 「先前的退款紀錄標為完成，但內容不完整」的下一步。本外掛這筆記成完成，記成 aborted 時同步會判成兩邊衝突，
+	 * 所以只附記成已退款的指令；綠界後台沒有完成時，改請主機管理者查看本外掛的退款紀錄。
+	 */
+	private static function done_incomplete_instruction( int $order_id, string $request_id ): string {
+		$command = CoreRefundAuthorization::resolve_command( $order_id, $request_id, 'paid' );
+		if ( null === $command ) {
+			return CoreRefundAuthorization::BAD_REQUEST_ID;
+		}
+
+		return sprintf(
+			'綠界後台已經完成這筆退款（或取消授權）時，請主機管理者執行 %1$s。沒有完成時不能記成 aborted（本站這筆已記成完成），請主機管理者執行 %2$s 查看紀錄。',
+			$command,
+			CoreRefundAuthorization::attempts_command( $order_id )
+		);
+	}
+
+	/**
+	 * 退款凍結時給店家看的說明。YS CART 3.0.2 起會顯示在訂單頁（3.0.1 只在當次退款的回應裡），更早的版本沒有這一欄，會略過。
+	 *
+	 * 先寫發生什麼、先到綠界後台查什麼，給主機管理者的指令放最後。YS CART 最多留 300 字、從後面截掉，
+	 * 所以放不下時先拿掉補充說明，再拿掉指令，不留下被截掉一半的指令；完整指令在 message，會寫進記錄檔。
+	 */
+	private static function frozen_message( string $facts, string $instruction, string $detail = '' ): string {
+		foreach ( [ $facts . $detail . $instruction, $facts . $instruction ] as $text ) {
+			if ( Utf8Text::length( $text ) <= 300 ) {
+				return $text;
+			}
+		}
+
+		return $facts;
 	}
 
 	/**
@@ -973,7 +1129,7 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 	}
 
 	/**
-	 * 交易指紋的摘要（v0.3.0，#2G）
+	 * 交易指紋的摘要（v0.3.0）
 	 *
 	 * 每一筆 forensic event 都帶著它。人工核定時只要比對這個值，就能判斷兩筆
 	 * 紀錄講的是不是同一筆交易身分——不必逐欄比對，也不必把完整指紋重複塞進
@@ -989,9 +1145,9 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 	}
 
 	/**
-	 * 把一筆**不可變**的 result event 追加到 operations 歷史（v0.3.0，#2G）
+	 * 把一筆**不可變**的 result event 追加到 operations 歷史（v0.3.0）
 	 *
-	 * 🔴 #2F 只 append `sent`：送出去之前寫一筆，然後就沒有了。回應是什麼、
+	 * 🔴 較早的修正只 append `sent`：送出去之前寫一筆，然後就沒有了。回應是什麼、
 	 * 是被明確拒絕還是傳輸中斷、綠界回了哪個 RtnCode——全都只在 log 檔裡，而
 	 * 人工核定看的是訂單，不是 log。
 	 *
@@ -1069,7 +1225,7 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 	 * 也不能說失敗（會開放重送 ＝ 重複退款）。attempt 停留 pending＝全單凍結，
 	 * 由 `wp ys-cart refund-finalization resolve` 人工核定（本外掛的凍結會由核心核定同步解除）。
 	 *
-	 * @return array{success:false, outcome:string, message:string}
+	 * @return array{success:false, outcome:string, message:string, frozen_message:string}
 	 */
 	private static function indeterminate_persist_failure( int $order_id, string $request_id, string $phase, string $trade_no = '' ): array {
 		YSLogger::error( 'ecpay', 'CRITICAL: 退款 attempt 終態寫入失敗（本單退款凍結，需 CLI 核定）', [
@@ -1089,8 +1245,12 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 		return [
 			'success' => false,
 			'outcome' => 'indeterminate',
-			'message' => '退款已送出但紀錄寫入失敗，本單退款已凍結：請先於綠界後台確認實際狀態，'
-				. '再以 wp ys-cart refund-finalization resolve 人工核定（請勿另開新退款）。',
+			'message' => '沒有收到退款結果寫入完成的回覆，請不要再退一次。本單退款已凍結，請到綠界後台核對這筆退款。'
+				. self::resolve_instruction( $order_id, $request_id ),
+			'frozen_message' => self::frozen_message(
+				'沒有收到退款結果寫入完成的回覆。請不要再退一次，先到綠界後台查這筆有沒有退成功。',
+				self::resolve_instruction( $order_id, $request_id )
+			),
 		];
 	}
 
@@ -1315,7 +1475,7 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 			return self::ORPHAN_WRITTEN;
 		}
 
-		// 🔴 v0.3.0（#2G）：資料庫全失敗時，log 是**唯一**的載體——因此它必須帶著
+		// 🔴 v0.3.0：資料庫全失敗時，log 是**唯一**的載體——因此它必須帶著
 		// 與 orphan 紀錄**完全相同**的那一份完整事實，而不是一個摘要。
 		//
 		// 舊版把 `$facts` 攤平 merge 進 context：鍵名撞到 `order_id`／`request_id`
@@ -1349,7 +1509,7 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 			'request_id' => $request_id,
 		] );
 
-		// 🔴 #2F：金流已經動過了，這些是 provider 端**唯一**的事實。
+		// 🔴 金流已經動過了，這些是 provider 端**唯一**的事實。
 		//
 		// 舊版只記 log 就算了：ledger 寫不進去（或授權在期間改變）時，operation
 		// token、步驟、RtnCode／RtnMsg 全部只存在於 log 檔——人工核定看不到。
@@ -1563,8 +1723,8 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 		if ( $malformed ) {
 			return [
 				'type'   => 'unknown',
-				'label'  => '卡別證據無法解讀的交易',
-				'reason' => '非 canonical 非負整數：' . implode( '、', array_map( 'sanitize_text_field', $malformed ) ),
+				'label'  => '分期或紅利資料格式不對的交易',
+				'reason' => '這些欄位不是 0 或正整數：' . implode( '、', array_map( 'sanitize_text_field', $malformed ) ),
 			];
 		}
 
@@ -1595,15 +1755,15 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 		if ( ! $stage['values'] ) {
 			return [
 				'type'   => 'unknown',
-				'label'  => '無法證明是否為分期的交易',
-				'reason' => '訂單付款紀錄與 QueryTradeInfo 皆未提供 stage 欄位（v0.3.0 之前建立）',
+				'label'  => '沒有分期資料的交易',
+				'reason' => '訂單付款紀錄和綠界的交易查詢都沒有 stage 欄位',
 			];
 		}
 		if ( ! $redeem['values'] ) {
 			return [
 				'type'   => 'unknown',
-				'label'  => '無法證明是否有紅利折抵的交易',
-				'reason' => '訂單付款紀錄與 QueryTradeInfo 皆未提供 red_* 欄位（v0.3.0 之前建立）',
+				'label'  => '沒有紅利折抵資料的交易',
+				'reason' => '訂單付款紀錄和綠界的交易查詢都沒有 red_* 欄位',
 			];
 		}
 
@@ -1620,8 +1780,8 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 		if ( ! $types ) {
 			return [
 				'type'   => 'unknown',
-				'label'  => '無法證明付款方式的交易',
-				'reason' => '訂單付款紀錄與 QueryTradeInfo 皆未提供 PaymentType',
+				'label'  => '沒有付款方式資料的交易',
+				'reason' => '訂單付款紀錄和綠界的交易查詢都沒有 PaymentType',
 			];
 		}
 
@@ -1629,8 +1789,8 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 		if ( count( $distinct ) > 1 ) {
 			return [
 				'type'   => 'conflict',
-				'label'  => '付款方式證據互相衝突的交易',
-				'reason' => 'PaymentType 各來源不一致：' . implode( ' / ', array_map( 'sanitize_text_field', $distinct ) ),
+				'label'  => '付款方式前後紀錄不同的交易',
+				'reason' => 'PaymentType 在訂單付款紀錄和綠界的交易查詢裡不同：' . implode( ' / ', array_map( 'sanitize_text_field', $distinct ) ),
 			];
 		}
 

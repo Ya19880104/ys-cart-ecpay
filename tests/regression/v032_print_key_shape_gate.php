@@ -85,6 +85,16 @@ namespace YangSheep\YSCartEcpay\Shipping\Ecpay {
 namespace {
     use YangSheep\YSCartEcpay\Api\EcpayPrintController;
 
+    $root = dirname(__DIR__, 2);
+    require_once $root . '/tests/fixtures/core_shipping_real_pair.php';
+    ys_ecpay_fixture_require_real_shipping_pair( $root );
+    // key 形狀與過期資料這兩組不用 SQL；配對核心時只讀連線的身分欄位。
+    $GLOBALS['wpdb'] = new class {
+        public string $prefix = 'wp_';
+        public string $dbname = 'synthetic_v032';
+        public object $dbh;
+        public function __construct() { $this->dbh = new \stdClass(); }
+    };
     require_once dirname(__DIR__, 2) . '/src/Api/EcpayPrintController.php';
 
     $passed = 0;

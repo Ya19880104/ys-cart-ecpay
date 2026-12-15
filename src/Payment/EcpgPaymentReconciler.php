@@ -10,10 +10,16 @@ use YangSheep\Ecommerce\Services\Payment\YSPaymentReconcileResult;
 use YangSheep\Ecommerce\Services\Payment\YSPaymentReconcilerInterface;
 use YangSheep\YSCartEcpay\Ecpg\EcpgClient;
 use YangSheep\YSCartEcpay\Ecpg\EcpgOrderContext;
+use YangSheep\YSCartEcpay\Support\EcpayAmount;
 use YangSheep\YSCartEcpay\Support\Settings;
 
 /** Reconcile ECPG orders through the AES-JSON QueryTrade protocol. */
 final class EcpgPaymentReconciler implements YSPaymentReconcilerInterface {
+	/** This instance's latest query only; never reuse a prior unpaid observation. */
+	private array $observation = [];
+
+	public function get_observation(): array { return $this->observation; }
+
 	public function supports( object $order ): bool {
 		$detail = $this->payment_detail( $order );
 		$gateway_id = (string) ( $order->gateway_id ?? $order->payment_method ?? '' );
@@ -22,19 +28,26 @@ final class EcpgPaymentReconciler implements YSPaymentReconcilerInterface {
 	}
 
 	public function reconcile( object $order ): YSPaymentReconcileResult {
+		$this->observation = $this->query_observation( $this->payment_detail( $order ), [], [] );
+		return $this->reconcile_existing( $order );
+	}
+
+	/** Existing actions, DTOs and raw response remain unchanged for older callers. */
+	private function reconcile_existing( object $order ): YSPaymentReconcileResult {
 		$detail = $this->payment_detail( $order );
 		$merchant_trade_no = (string) ( $detail['ecpay_merchant_trade_no'] ?? $detail['mer_trade_no'] ?? '' );
 		if ( '' === $merchant_trade_no || 1 !== preg_match( '/^[A-Za-z0-9]{1,20}$/D', $merchant_trade_no ) ) {
-			return YSPaymentReconcileResult::unsupported( 'ECPG merchant trade number is missing or malformed.' );
+			return YSPaymentReconcileResult::unsupported( '這張訂單沒有可用的綠界訂單編號，沒有送出查詢。' );
 		}
 
 		$result = ( new EcpgClient() )->query_trade( $merchant_trade_no );
 		$data = is_array( $result['data'] ?? null ) ? $result['data'] : [];
+		$this->observation = $this->query_observation( $detail, $result, $data );
 		if ( EcpgClient::OUTCOME_INDETERMINATE === ( $result['outcome'] ?? null ) ) {
-			return YSPaymentReconcileResult::hold( (string) ( $result['message'] ?? 'ECPG query is indeterminate.' ), null, $data );
+			return YSPaymentReconcileResult::hold( (string) ( $result['message'] ?? '沒有得到綠界的查詢結果。' ), null, $data );
 		}
 		if ( EcpgClient::OUTCOME_SUCCESS !== ( $result['outcome'] ?? null ) ) {
-			return YSPaymentReconcileResult::error( (string) ( $result['message'] ?? 'ECPG query was rejected.' ), null, $data );
+			return YSPaymentReconcileResult::error( (string) ( $result['message'] ?? '沒有得到綠界的查詢結果。' ), null, $data );
 		}
 
 		$credentials = Settings::payment_credentials();
@@ -45,27 +58,30 @@ final class EcpgPaymentReconciler implements YSPaymentReconcilerInterface {
 		if ( '' === $expected_merchant
 			|| ! hash_equals( $expected_merchant, $merchant_id )
 			|| ! hash_equals( $merchant_trade_no, $reported_trade_no ) ) {
-			return YSPaymentReconcileResult::error( 'ECPG query identity does not match this order.', null, $data );
+			return YSPaymentReconcileResult::error( '綠界回覆的商店代號或訂單編號和這張訂單不符，這次查詢結果沒有採用。', null, $data );
 		}
 
-		$expected_amount = $this->canonical_positive_int( $detail['ecpay_charged_amount'] ?? null );
-		$reported_amount = $this->canonical_positive_int( $order_info['TradeAmt'] ?? null );
+		$expected_amount = EcpayAmount::from_wire( $detail['ecpay_charged_amount'] ?? null );
+		$reported_amount = EcpayAmount::from_wire( $order_info['TradeAmt'] ?? null );
 		if ( null === $expected_amount || null === $reported_amount || $expected_amount !== $reported_amount ) {
-			return YSPaymentReconcileResult::error( 'ECPG query amount does not match this order.', null, $data );
+			return YSPaymentReconcileResult::error( '綠界回覆的金額和這張訂單的付款金額對不上，這次查詢結果沒有採用。', null, $data );
 		}
 
 		$payment_detail = $this->detail_from_query( $data, $merchant_trade_no, $reported_amount );
 		$trade_status = EcpgClient::trade_status( $data );
 		if ( '1' === $trade_status ) {
 			if ( '' === (string) ( $order_info['TradeNo'] ?? '' ) ) {
-				return YSPaymentReconcileResult::error( 'ECPG paid query omitted the provider trade number.', null, $data );
+				return YSPaymentReconcileResult::error( '綠界回覆這筆交易已付款，但沒有附交易編號，這次查詢結果沒有採用。', null, $data );
 			}
-			return YSPaymentReconcileResult::paid( $payment_detail, 'ECPG query confirmed payment.', $data );
+			return YSPaymentReconcileResult::paid( $payment_detail, '綠界回覆這筆交易已付款。', $data );
 		}
 		if ( '0' === $trade_status ) {
-			return YSPaymentReconcileResult::hold( 'ECPG query confirmed the trade is not paid yet.', $payment_detail, $data );
+			return YSPaymentReconcileResult::hold( '綠界回覆有這筆交易，但還沒有付款。', $payment_detail, $data );
 		}
-		return YSPaymentReconcileResult::hold( 'ECPG query returned an unknown trade state.', $payment_detail, $data );
+		$status_note = null === $trade_status || '' === $trade_status
+			? '綠界的回覆裡沒有付款狀態。'
+			: sprintf( '綠界回覆的付款狀態是「%s」，本站沒有對應的處理方式。', $trade_status );
+		return YSPaymentReconcileResult::hold( $status_note, $payment_detail, $data );
 	}
 
 	/** @return array<string,mixed> */
@@ -77,18 +93,35 @@ final class EcpgPaymentReconciler implements YSPaymentReconcilerInterface {
 		return is_array( $decoded ) ? $decoded : [];
 	}
 
-	private function canonical_positive_int( mixed $value ): ?int {
-		if ( is_int( $value ) ) {
-			return $value > 0 ? $value : null;
-		}
-		if ( ! is_string( $value ) || 1 !== preg_match( '/^[1-9][0-9]*$/D', $value ) ) {
-			return null;
-		}
-		$max = (string) PHP_INT_MAX;
-		if ( strlen( $value ) > strlen( $max ) || ( strlen( $value ) === strlen( $max ) && strcmp( $value, $max ) > 0 ) ) {
-			return null;
-		}
-		return (int) $value;
+	/** Strict additional facts for the new admin caller; hold alone is not unpaid. */
+	private function query_observation( array $detail, array $result, array $data ): array {
+		$context = is_array( $result['credential_context'] ?? null ) ? $result['credential_context'] : [];
+		$context = array_intersect_key( $context, [ 'merchant_id' => true, 'environment' => true ] );
+		$info = is_array( $data['OrderInfo'] ?? null ) ? $data['OrderInfo'] : [];
+		$merchant = is_string( $data['MerchantID'] ?? null ) ? $data['MerchantID'] : '';
+		$trade = is_string( $info['MerchantTradeNo'] ?? null ) ? $info['MerchantTradeNo'] : '';
+		$status = is_string( $info['TradeStatus'] ?? null ) || is_int( $info['TradeStatus'] ?? null ) ? (string) $info['TradeStatus'] : '';
+		$amount = EcpayAmount::from_wire( $info['TradeAmt'] ?? null );
+		$expected_amount = EcpayAmount::from_wire( $detail['ecpay_charged_amount'] ?? null );
+		$queried = true === ( $result['sent'] ?? false );
+		$success = $queried && EcpgClient::OUTCOME_SUCCESS === ( $result['outcome'] ?? null );
+		$identity = $success
+			&& is_string( $detail['ecpay_merchant_id'] ?? null ) && '' !== $detail['ecpay_merchant_id']
+			&& is_string( $context['merchant_id'] ?? null ) && hash_equals( $detail['ecpay_merchant_id'], $context['merchant_id'] )
+			&& hash_equals( $detail['ecpay_merchant_id'], $merchant )
+			&& in_array( $detail['ecpay_environment'] ?? null, [ 'stage', 'live' ], true )
+			&& ( $detail['ecpay_environment'] ?? null ) === ( $context['environment'] ?? null )
+			&& is_string( $detail['ecpay_merchant_trade_no'] ?? null ) && '' !== $detail['ecpay_merchant_trade_no']
+			&& hash_equals( $detail['ecpay_merchant_trade_no'], $trade )
+			&& ( ! array_key_exists( 'mer_trade_no', $detail ) || ( is_string( $detail['mer_trade_no'] ) && hash_equals( $trade, $detail['mer_trade_no'] ) ) );
+		$amount_verified = $identity && null !== $expected_amount && $expected_amount === $amount;
+		$kind = 'unknown';
+		if ( $identity && $amount_verified && '0' === $status ) { $kind = 'unpaid'; }
+		if ( $identity && $amount_verified && '1' === $status && is_string( $info['TradeNo'] ?? null ) && '' !== $info['TradeNo'] ) { $kind = 'answer'; }
+		return [ 'queried' => $queried, 'kind' => $kind, 'provider' => 'ecpay',
+			'credential_context' => $context, 'merchant_id' => $merchant, 'merchant_trade_no' => $trade,
+			'charged_amount' => $amount, 'trade_status' => $status,
+			'identity_verified' => $identity, 'amount_verified' => $amount_verified ];
 	}
 
 	private function detail_from_query( array $data, string $merchant_trade_no, int $amount ): YSPaymentDetailDTO {

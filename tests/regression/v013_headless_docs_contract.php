@@ -172,11 +172,15 @@ $node = trim((string) shell_exec('node --version 2>&1'));
 if ('' === $node || false === strpos($node, 'v')) {
     $check('Node is available to execute the SDK validator contract', false);
 } else {
-    $probe = $root . '/tests/regression/.v013-cart-scope-probe.cjs';
+    // 來源樹在遠端是唯讀掛載；探針與失敗材料都留在此格的 TMP。
+    $probeDir = rtrim(sys_get_temp_dir(), '/\\') . '/ys-ecpay-v013-' . bin2hex(random_bytes(8));
+    if (!mkdir($probeDir, 0700)) {
+        throw new RuntimeException('Unable to create the private v013 probe directory.');
+    }
+    $probe = $probeDir . '/cart-scope-probe.cjs';
     file_put_contents($probe, <<<'JS'
-const path = require('path');
 const fs = require('fs');
-const sdk = fs.readFileSync(path.join(__dirname, '..', '..', 'sdk', 'ys-cart-ecpay-headless.js'), 'utf8');
+const sdk = fs.readFileSync(process.argv[2], 'utf8');
 const g = { location: { href: 'https://example.test/', origin: 'https://example.test' } };
 new Function('window', sdk)(g);
 const api = g.YsCartEcpay;
@@ -235,8 +239,7 @@ JS
     );
     $out = [];
     $status = 1;
-    exec(escapeshellarg(PHP_BINARY) === '' ? '' : 'node ' . escapeshellarg($probe) . ' 2>&1', $out, $status);
-    @unlink($probe);
+    exec(escapeshellarg(PHP_BINARY) === '' ? '' : 'node ' . escapeshellarg($probe) . ' ' . escapeshellarg($root . '/sdk/ys-cart-ecpay-headless.js') . ' 2>&1', $out, $status);
     $text = implode("\n", $out);
     $check(
         'SDK validator behaviour: both helpers reject a non-canonical scope before any network call',

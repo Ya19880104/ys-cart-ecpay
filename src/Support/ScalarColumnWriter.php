@@ -31,7 +31,7 @@ final class ScalarColumnWriter {
     /**
      * 值已確認落在 DB 裡（readback 逐字元相符）。
      *
-     * 🔴 #2F：這裡**不能**再分「UPDATED（affected=1）」與「NO_OP（affected=0
+     * 🔴 這裡**不能**再分「UPDATED（affected=1）」與「NO_OP（affected=0
      * 但值相同）」。`YSOrder::update()` 回的是 bool——`true` 同時代表 affected=1
      * 與 affected=0，兩者分不出來。給它們兩個不同的名字等於宣稱我們知道一件
      * 我們不知道的事，而讀 log 的人會據此推論。

@@ -125,7 +125,7 @@ namespace {
 	 * 'ack_lost_rolled_back'-> server kept the txn open; the follow-up ROLLBACK
 	 *                          acknowledgement restores the pre-txn state
 	 */
-	final class V037PairWpdb {
+	class V037PairWpdb {
 		public string $prefix = 'wp_';
 		public string $options = 'wp_options';
 		public string $last_error = '';
@@ -387,7 +387,11 @@ namespace {
 			return 1;
 		}
 	}
-	$GLOBALS['wpdb'] = new V037PairWpdb();
+	// Core 3.0.2 S3-F 起，訂閱寫入入口的形狀閘（YSNativeTransactionTransportFactory::inspect_shape）
+	// 只放行類別名恰為 wpdb 的物件。替身以同名子類別出場，行為全部繼承 V037PairWpdb
+	// （照核心 S3-A 測試的作法）；所有 new 都改用 wpdb，形狀閘才不會在讀訂閱前就擋下。
+	final class wpdb extends V037PairWpdb {}
+	$GLOBALS['wpdb'] = new wpdb();
 }
 
 namespace YangSheep\Ecommerce\Models {
@@ -559,6 +563,8 @@ namespace {
 	}
 
 	$ecpay_root = (string) ( getenv( 'YS_ECPAY_ROOT' ) ?: dirname( __DIR__, 2 ) );
+	require_once $ecpay_root . '/tests/fixtures/core_shipping_real_pair.php';
+	ys_ecpay_fixture_require_real_shipping_pair( $ecpay_root );
 	require_once $ecpay_root . '/src/Support/CartScope.php';
 	$store_path = $ecpay_root . '/src/Shipping/Ecpay/EcpaySubscriptionSelectionStore.php';
 	if ( is_file( $store_path ) ) {
@@ -574,12 +580,24 @@ namespace {
 	// YSFulfillmentSnapshotService 自 Core 2.59.4 併入後改以 YSShippingMethodId::normalize()
 	// 正規化 method_id。這裡是手動 require 鏈、沒有 autoloader，漏掉它就是未捕捉的 fatal。
 	require_once $core_root . '/src/Shipping/YSShippingMethodId.php';
+	// 新核心的履約服務會經過版本分派器；保留沒有此檔的舊核心配對。
+	$codec_path = $core_root . '/src/Services/Shipping/YSOrderFulfillmentSnapshotCodec.php';
+	if ( is_file( $codec_path ) ) {
+		require_once $codec_path;
+	}
 	require_once $core_root . '/src/Services/Shipping/YSFulfillmentSnapshotService.php';
 	require_once $core_root . '/src/Services/Checkout/YSCheckoutFulfillmentService.php';
 	require_once $core_root . '/src/Services/Subscription/YSSubscriptionFulfillmentProfileService.php';
 	$boundary_path = $core_root . '/src/Services/Subscription/YSSubscriptionSharedDbBoundary.php';
 	if ( is_file( $boundary_path ) ) {
 		require_once $boundary_path;
+	}
+	// 新核心的協調器寫入入口會先經過 YSNativeTransactionTransportFactory 的形狀閘；
+	// 這裡是手動 require 鏈、沒有 autoloader，漏掉它就是未捕捉的 fatal。保留沒有此檔的舊核心配對。
+	$transport_factory_path = $core_root . '/src/Services/Database/YSNativeTransactionTransportFactory.php';
+	if ( is_file( $transport_factory_path ) ) {
+		require_once $core_root . '/src/Contracts/Database/YSNativeTransactionTransportFactoryInterface.php';
+		require_once $transport_factory_path;
 	}
 	require_once $coordinator_path;
 
@@ -746,7 +764,7 @@ namespace {
 	//        The ambiguous response itself stays manual/no-retry; the request
 	//        never re-invokes the provider claim on its own. ──
 	$reset_subscription();
-	$GLOBALS['wpdb'] = new V037PairWpdb();
+	$GLOBALS['wpdb'] = new wpdb();
 	$token = $mint_token();
 	$claims_before_ambiguous = $GLOBALS['v037_claim_calls'];
 	$GLOBALS['wpdb']->commit_mode = 'ack_lost_rolled_back';
@@ -775,7 +793,7 @@ namespace {
 
 	// ── p3: ambiguous COMMIT that actually committed leaves both sides at N+1/consumed ──
 	$reset_subscription();
-	$GLOBALS['wpdb'] = new V037PairWpdb();
+	$GLOBALS['wpdb'] = new wpdb();
 	$token = $mint_token();
 	$GLOBALS['wpdb']->commit_mode = 'ack_lost_committed';
 	$committed_ambiguous = YSSubscriptionFulfillmentProfileCoordinator::update( 41, $update_input( $token ) );
@@ -793,7 +811,7 @@ namespace {
 
 	// ── p4: a lost CAS never reaches the provider claim and never consumes ──
 	$reset_subscription();
-	$GLOBALS['wpdb'] = new V037PairWpdb();
+	$GLOBALS['wpdb'] = new wpdb();
 	$token = $mint_token();
 	V037SubscriptionState::$force_cas_loss = true;
 	$claims_before = $GLOBALS['v037_claim_calls'];
@@ -812,10 +830,10 @@ namespace {
 	//        must never consume on the second handle; the original transaction
 	//        rolls back with generation and token unchanged ──
 	$reset_subscription();
-	$first_pair_wpdb = new V037PairWpdb();
+	$first_pair_wpdb = new wpdb();
 	$GLOBALS['wpdb'] = $first_pair_wpdb;
 	$token = $mint_token();
-	$second_pair_wpdb = new V037PairWpdb();
+	$second_pair_wpdb = new wpdb();
 	$GLOBALS['v037_swap_to'] = $second_pair_wpdb;
 	$drift_response = YSSubscriptionFulfillmentProfileCoordinator::update( 41, $update_input( $token ) );
 	$GLOBALS['v037_swap_to'] = null;
@@ -838,10 +856,10 @@ namespace {
 	// ── p6b: drift plus an unacknowledged rollback must poison and close the
 	//         ORIGINAL frozen connection — never the swapped-in second handle ──
 	$reset_subscription();
-	$first_pair_wpdb = new V037PairWpdb();
+	$first_pair_wpdb = new wpdb();
 	$GLOBALS['wpdb'] = $first_pair_wpdb;
 	$token = $mint_token();
-	$second_pair_wpdb = new V037PairWpdb();
+	$second_pair_wpdb = new wpdb();
 	$first_pair_wpdb->rollback_fail = true;
 	$GLOBALS['v037_swap_to'] = $second_pair_wpdb;
 	$drift_rollback_lost = YSSubscriptionFulfillmentProfileCoordinator::update( 41, $update_input( $token ) );
@@ -871,7 +889,7 @@ namespace {
 	// ── p7: same PHP object, NEW physical session after the Core CAS — the
 	//        durable consume must be fenced to zero rows on the new session ──
 	$reset_subscription();
-	$GLOBALS['wpdb'] = new V037PairWpdb();
+	$GLOBALS['wpdb'] = new wpdb();
 	$token = $mint_token();
 	$GLOBALS['v037_drift_before_claim'] = true;
 	$claims_before_p7 = $GLOBALS['v037_claim_calls'];
@@ -888,7 +906,7 @@ namespace {
 	// ── p8: 2006 lands ON the consume UPDATE itself; wpdb resends it on the
 	//        reconnected session — the resend must match zero rows ──
 	$reset_subscription();
-	$GLOBALS['wpdb'] = new V037PairWpdb();
+	$GLOBALS['wpdb'] = new wpdb();
 	$token = $mint_token();
 	$GLOBALS['wpdb']->drop_on_next_update = true;
 	$claims_before_p8 = $GLOBALS['v037_claim_calls'];
@@ -906,7 +924,7 @@ namespace {
 	// ── p9: drift right AFTER the successful claim — the pre-COMMIT session
 	//        verify must refuse to COMMIT; both sides roll back together ──
 	$reset_subscription();
-	$GLOBALS['wpdb'] = new V037PairWpdb();
+	$GLOBALS['wpdb'] = new wpdb();
 	$token = $mint_token();
 	$GLOBALS['v037_drift_after_claim'] = true;
 	$p9 = YSSubscriptionFulfillmentProfileCoordinator::update( 41, $update_input( $token ) );
@@ -924,7 +942,7 @@ namespace {
 	// ── p10: 2006 during COMMIT — the resent COMMIT acks a no-op on the new
 	//         session; the post-COMMIT verify must report manual indeterminate ──
 	$reset_subscription();
-	$GLOBALS['wpdb'] = new V037PairWpdb();
+	$GLOBALS['wpdb'] = new wpdb();
 	$token = $mint_token();
 	$GLOBALS['wpdb']->drop_on_commit = true;
 	$p10 = YSSubscriptionFulfillmentProfileCoordinator::update( 41, $update_input( $token ) );
@@ -953,7 +971,7 @@ namespace {
 
 	// ── p5: a legacy ordinary transient token cannot enter the subscription scope ──
 	$reset_subscription();
-	$GLOBALS['wpdb'] = new V037PairWpdb();
+	$GLOBALS['wpdb'] = new wpdb();
 	$legacy_token = str_repeat( 'Z', 32 );
 	set_transient( 'ys_ec_ecpay_sel_' . $legacy_token, [
 		'shipping_id'       => 'ys_ec_ecpay_ship_unimart',

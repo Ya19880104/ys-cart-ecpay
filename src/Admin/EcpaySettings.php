@@ -6,6 +6,7 @@ namespace YangSheep\YSCartEcpay\Admin;
 defined( 'ABSPATH' ) || exit;
 
 use YangSheep\Ecommerce\Admin\YSAdminApp;
+use YangSheep\Ecommerce\Admin\YSAdminAssets;
 use YangSheep\YSCartEcpay\Plugin;
 use YangSheep\YSCartEcpay\Payment\EcpayPaymentCatalog;
 use YangSheep\YSCartEcpay\Shipping\Ecpay\EcpayShippingCatalog;
@@ -15,6 +16,7 @@ use YangSheep\YSCartEcpay\Support\Settings;
 final class EcpaySettings {
 	private const NONCE_ACTION = 'ys_cart_ecpay_save_settings';
 	private const DEFAULT_TAB = 'api';
+	private const PAYMENT_LIST_KEY = 'gateway_enabled_list';
 	private const TABS = [
 		'api'         => 'API 設定',
 		'payment'     => '金流方式',
@@ -41,6 +43,27 @@ final class EcpaySettings {
 
 	public static function register(): void {
 		add_action( 'admin_post_ys_cart_ecpay_save_settings', [ __CLASS__, 'handle_save' ] );
+		add_filter( 'ys_ec_admin_kh_addon_routes', [ __CLASS__, 'kh_addon_routes' ] );
+	}
+
+	/**
+	 * 只宣告本外掛已重做的設定頁，不擴張其他頁或 action。
+	 * 核心 2.x 不讀此 filter，既有設定頁與儲存管線照舊。
+	 *
+	 * @param mixed $routes 其他外掛已宣告的頁面；異常輸入當成空集合。
+	 * @return array<string,array<string>>
+	 */
+	public static function kh_addon_routes( $routes ): array {
+		if ( ! is_array( $routes ) ) {
+			$routes = [];
+		}
+		$routes['ys-provider-ecpay'] = [ '' ];
+		return $routes;
+	}
+
+	/** 重做後台頁的能力判定；不按版本號猜測核心，不讓核心 2.x 呼叫不存在的方法。 */
+	public static function is_khamba_request(): bool {
+		return method_exists( YSAdminAssets::class, 'is_rebuilt_request' ) && YSAdminAssets::is_rebuilt_request();
 	}
 
 	public static function handle_save(): void {
@@ -55,7 +78,7 @@ final class EcpaySettings {
 		$settings_error   = '';
 
 		if ( 'api' === $tab ) {
-			// 🔴 v0.2.16 R13：api tab（provider 開關／HOME family／reuse 開關／三組
+			// 🔴 v0.2.16：api tab（provider 開關／HOME family／reuse 開關／三組
 			// 憑證）走**單一原子管線**——先計算 desired state（零寫入）、以 provider
 			// 維護鎖（與出網 pre-send 共用）圍住 gate 檢查與 commit、任何失敗
 			// {existed,value} 全量回滾。不再有「先寫後驗」的出網窗口，也不再有
@@ -100,7 +123,7 @@ final class EcpaySettings {
 	}
 
 	/**
-	 * 🔴 R14：payment signer 指紋。付款表單（EcpayPaymentClient）以當下 payment
+	 * 🔴 v0.2.16：payment signer 指紋。付款表單（EcpayPaymentClient）以當下 payment
 	 * 憑證簽 CMV、回呼（EcpayPaymentController）以當下憑證驗章——payment key
 	 * 旋轉對「已簽出未送回的表單」與「未終局的付款 attempt」的破壞力與物流
 	 * signer 完全同級，必須在同一個 authority 快照裡。
@@ -122,7 +145,7 @@ final class EcpaySettings {
 	}
 
 	/**
-	 * 四 channel signer 快照（🔴 R14：含 payment）。$pending 非 null＝「假設這些
+	 * 四 channel signer 快照（🔴 含 payment）。$pending 非 null＝「假設這些
 	 * 鍵已寫入」的 effective 評估（value null＝row 不存在）——一個 byte 都不落盤。
 	 *
 	 * @param array<string,string|null>|null $pending
@@ -186,12 +209,12 @@ final class EcpaySettings {
 	}
 
 	/**
-	 * 🔴 v0.2.16 R13 核心管線：api tab 全部設定（provider 開關／HOME family／
+	 * 🔴 v0.2.16 核心管線：api tab 全部設定（provider 開關／HOME family／
 	 * reuse／三組憑證）的原子套用。
 	 *
-	 * R12 版是「先寫入→驗證→回滾」：驗證前的窗口裡，並行建單會讀到暫時的新
+	 * 先前的做法是「先寫入→驗證→回滾」：驗證前的窗口裡，並行建單會讀到暫時的新
 	 * 簽章並**送出網**，隨後設定又回滾——provider 端從此有一個本地驗不了的
-	 * label。R13 改為：
+	 * label。現在改為：
 	 *
 	 *   Phase A  解析 desired state（純計算，零寫入；secret 只加密一次，
 	 *            compute 與 commit 用同一 ciphertext）
@@ -287,7 +310,8 @@ final class EcpaySettings {
 			if ( ! $lifecycle['ok'] ) {
 				return 'settings_state_read_failed';
 			}
-			$desired = array_replace( $desired, $lifecycle['desired'] );
+			$desired     = array_replace( $desired, $lifecycle['desired'] );
+			$methods_cas = self::methods_cas_for( $desired, $lifecycle['ops'] );
 
 			// Re-read and filter only after ownership. Another settings request may
 			// have committed while this request was parsing/encrypting POST values.
@@ -298,6 +322,9 @@ final class EcpaySettings {
 			$before = $before_state['snapshot'];
 			$backup = [];
 			foreach ( $desired as $key => $value ) {
+				if ( isset( $methods_cas[ $key ] ) ) {
+					continue; // 方式狀態交核心條件寫入，不整份比對、不備份。
+				}
 				$probe = Settings::db_probe( $key );
 				if ( ! $probe['ok'] ) {
 					return 'settings_state_read_failed';
@@ -321,7 +348,17 @@ final class EcpaySettings {
 			// Core L1/L2/L3 lifecycle rows are in $desired as ordinary verified rows,
 			// so partial initialization cannot hide behind Core's void setters.
 			$commit_failed = false;
+			$cas_written   = [];
 			foreach ( $desired as $key => $value ) {
+				if ( isset( $methods_cas[ $key ] ) ) {
+					$written = ProviderMaintenanceLock::fence( $owner ) ? self::commit_methods_state_cas( $methods_cas[ $key ] ) : null;
+					if ( null === $written ) {
+						$commit_failed = true;
+						break;
+					}
+					$cas_written[ $key ] = $written;
+					continue;
+				}
 				$probe = null;
 				if ( ! ProviderMaintenanceLock::fence( $owner )
 					|| ! Settings::update( $key, $value )
@@ -350,8 +387,8 @@ final class EcpaySettings {
 				$commit_failed = true;
 			}
 
-			// ── Phase F：全量回滾（掃完全部鍵，不因單鍵失敗早退）──
-			$rollback_failed = false;
+			// ── Phase F：全量回滾（掃完全部鍵，不因單鍵失敗早退；方式狀態是條件回滾）──
+			$rollback_failed = ! self::rollback_methods_cas_writes( $cas_written, $methods_cas, $owner );
 			foreach ( $backup as $key => $orig ) {
 				if ( ! ProviderMaintenanceLock::fence( $owner ) ) {
 					$rollback_failed = true;
@@ -553,6 +590,7 @@ final class EcpaySettings {
 	/**
 	 * Keep YS CART's legacy gateway visibility list in sync when it exists.
 	 *
+	 * @deprecated Use apply_methods_tab_atomically() for settings saves.
 	 * @param array<int,string> $selected_ids
 	 */
 	private static function sync_gateway_enabled_list( array $selected_ids ): void {
@@ -562,6 +600,7 @@ final class EcpaySettings {
 	/**
 	 * Keep YS CART's legacy shipping visibility list in sync when it exists.
 	 *
+	 * @deprecated Use apply_methods_tab_atomically() for settings saves.
 	 * @param array<int,string> $selected_ids
 	 */
 	private static function sync_shipping_enabled_list( array $selected_ids ): void {
@@ -569,38 +608,15 @@ final class EcpaySettings {
 	}
 
 	/**
+	 * @deprecated Use apply_methods_tab_atomically() for settings saves.
 	 * @param array<int,string> $owned_ids
 	 * @param array<int,string> $selected_ids
 	 */
 	private static function sync_enabled_list( string $setting_key, array $owned_ids, array $selected_ids ): void {
-		$raw = (string) Settings::get( $setting_key, '' );
-		if ( '' === $raw ) {
-			return;
+		$list = self::enabled_list_setting_desired( $setting_key, $owned_ids, $selected_ids );
+		if ( isset( $list['desired'][ $setting_key ] ) ) {
+			Settings::update( $setting_key, $list['desired'][ $setting_key ] );
 		}
-
-		$current = json_decode( $raw, true );
-		if ( ! is_array( $current ) ) {
-			return;
-		}
-
-		$owned_ids    = array_values( array_unique( array_map( 'sanitize_key', $owned_ids ) ) );
-		$selected_ids = array_values( array_unique( array_map( 'sanitize_key', $selected_ids ) ) );
-		$next         = [];
-
-		foreach ( $current as $id ) {
-			$id = sanitize_key( (string) $id );
-			if ( '' !== $id && ! in_array( $id, $owned_ids, true ) ) {
-				$next[] = $id;
-			}
-		}
-
-		foreach ( $selected_ids as $id ) {
-			if ( '' !== $id && ! in_array( $id, $next, true ) ) {
-				$next[] = $id;
-			}
-		}
-
-		Settings::update( $setting_key, wp_json_encode( $next ) );
 	}
 
 	public static function render_page(): void {
@@ -611,6 +627,10 @@ final class EcpaySettings {
 		$settings     = self::settings_for_render();
 		$nonce_action = self::NONCE_ACTION;
 		wp_enqueue_script( 'ys-cart-ecpay-admin-settings', YS_CART_ECPAY_URL . 'assets/js/admin-settings.js', [], YS_CART_ECPAY_VERSION, true );
+		$kh = self::is_khamba_request();
+		if ( $kh && 'api' === $settings['tab'] ) {
+			wp_enqueue_script( 'ys-cart-ecpay-admin-settings-kh', YS_CART_ECPAY_URL . 'assets/js/ys-ecpay-admin-settings-kh.js', [], YS_CART_ECPAY_VERSION, true );
+		}
 
 		if ( class_exists( YSAdminApp::class ) ) {
 			YSAdminApp::open( '綠界 ECPay 設定', '金物流 / 綠界', [
@@ -625,11 +645,13 @@ final class EcpaySettings {
 			] );
 		}
 
-		$template = YS_CART_ECPAY_DIR . 'templates/admin/ecpay-settings.php';
+		$template = YS_CART_ECPAY_DIR . ( $kh ? 'templates/admin/ecpay-settings-kh.php' : 'templates/admin/ecpay-settings.php' );
 		if ( is_readable( $template ) ) {
 			include $template;
+		} elseif ( $kh ) {
+			\YangSheep\Ecommerce\Admin\Partials\YSAdminNoticePartial::render( [ 'text' => __( '找不到綠界設定頁的檔案，設定內容沒有顯示。請重新安裝綠界外掛（YS CART - ECPay）。', 'ys-cart-ecpay' ), 'tone' => 'danger', 'attrs' => [ 'role' => 'alert' ] ] );
 		} else {
-			echo '<div class="notice notice-error"><p>' . esc_html__( '找不到綠界設定樣板。', 'ys-cart-ecpay' ) . '</p></div>';
+			echo '<div class="notice notice-error"><p>' . esc_html__( '找不到綠界設定頁的檔案，設定內容沒有顯示。請重新安裝綠界外掛（YS CART - ECPay）。', 'ys-cart-ecpay' ) . '</p></div>';
 		}
 
 		if ( class_exists( YSAdminApp::class ) ) {
@@ -705,13 +727,15 @@ final class EcpaySettings {
 			$out[ 'logistics_' . $family . '_source_mode' ] = self::logistics_source_for_render( $family, $out );
 		}
 
-		$gateway_enabled_list  = self::read_enabled_list( 'gateway_enabled_list' );
+		$payment_list = self::payment_enabled_list_state();
+		$out['payment_list_error'] = $payment_list['error'];
+		$gateway_enabled_list  = array_filter( array_map( 'sanitize_key', $payment_list['list'] ?? [] ) );
 		$shipping_enabled_list = self::read_enabled_list( 'ys_ec_shipping_enabled_list' );
 		$shipping_ids          = self::shipping_method_ids();
 		$payment_ids           = self::payment_gateway_ids();
 		foreach ( Settings::method_keys() as $alias => $setting_key ) {
 			$enabled = '1' === (string) Settings::get( $setting_key, '0' );
-			if ( isset( $payment_ids[ $alias ] ) && null !== $gateway_enabled_list ) {
+			if ( isset( $payment_ids[ $alias ] ) && [] !== $gateway_enabled_list ) {
 				$enabled = $enabled && in_array( $payment_ids[ $alias ], $gateway_enabled_list, true );
 			}
 			if ( isset( $shipping_ids[ $alias ] ) && null !== $shipping_enabled_list ) {
@@ -762,29 +786,35 @@ final class EcpaySettings {
 		return '1' === (string) Settings::get( Settings::ENABLED, '0' );
 	}
 
-	/** @return array{ok:bool,desired:array<string,string>} */
+	/**
+	 * ops：方式狀態鍵 → 這次對它的變更（domain 與 methods_state_after() 的步驟）。核心 3.0.4 起改用這份變更在條件寫入裡
+	 * 套到最新值上（見 methods_cas_for()）；desired 裡的整份值只給舊核心照舊寫。
+	 *
+	 * @return array{ok:bool,desired:array<string,string>,ops:array<string,array{domain:string,ops:list<array>}>}
+	 */
 	private static function lifecycle_provider_settings_desired( bool $enabled ): array {
 		if ( ! class_exists( '\YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState' ) ) {
-			return [ 'ok' => true, 'desired' => [] ];
+			return [ 'ok' => true, 'desired' => [], 'ops' => [] ];
 		}
 		try {
 			$manifest = Plugin::manifest();
 		} catch ( \Throwable $e ) {
-			return [ 'ok' => false, 'desired' => [] ];
+			return [ 'ok' => false, 'desired' => [], 'ops' => [] ];
 		}
 		if ( ! is_array( $manifest ) ) {
-			return [ 'ok' => false, 'desired' => [] ];
+			return [ 'ok' => false, 'desired' => [], 'ops' => [] ];
 		}
 
 		$desired = [ 'ys_provider_ys_ecpay_enabled' => $enabled ? '1' : '0' ];
 		if ( ! $enabled ) {
-			return [ 'ok' => true, 'desired' => $desired ];
+			return [ 'ok' => true, 'desired' => $desired, 'ops' => [] ];
 		}
 
 		$domains = $manifest['domains'] ?? [];
 		if ( ! is_array( $domains ) ) {
-			return [ 'ok' => false, 'desired' => [] ];
+			return [ 'ok' => false, 'desired' => [], 'ops' => [] ];
 		}
+		$ops = [];
 		foreach ( $domains as $domain ) {
 			$domain = sanitize_key( (string) $domain );
 			if ( '' === $domain ) {
@@ -793,7 +823,7 @@ final class EcpaySettings {
 			$capability_key = 'ys_capability_ys_ecpay_' . $domain . '_enabled';
 			$capability = Settings::db_probe( $capability_key );
 			if ( ! $capability['ok'] ) {
-				return [ 'ok' => false, 'desired' => [] ];
+				return [ 'ok' => false, 'desired' => [], 'ops' => [] ];
 			}
 			if ( ! $capability['existed'] ) {
 				$desired[ $capability_key ] = '1';
@@ -815,39 +845,28 @@ final class EcpaySettings {
 			}
 
 			$methods_key = 'ys_methods_' . $domain . '_state';
+			$init        = [ 'init', array_values( array_unique( $method_ids ) ) ];
+			$ops[ $methods_key ] = [ 'domain' => $domain, 'ops' => [ $init ] ];
 			$probe       = Settings::db_probe( $methods_key );
 			if ( ! $probe['ok'] ) {
-				return [ 'ok' => false, 'desired' => [] ];
+				return [ 'ok' => false, 'desired' => [], 'ops' => [] ];
 			}
 			$state = $probe['existed'] ? json_decode( $probe['value'], true ) : [];
 			$state = is_array( $state ) ? $state : [];
-			$next  = $state;
-			$order = 0;
-			foreach ( $next as $row ) {
-				if ( is_array( $row ) && isset( $row['order'] ) ) {
-					$order = max( $order, (int) $row['order'] + 1 );
-				}
-			}
-			foreach ( array_values( array_unique( $method_ids ) ) as $method_id ) {
-				if ( ! isset( $next[ $method_id ] ) || ! is_array( $next[ $method_id ] ) ) {
-					$next[ $method_id ] = [ 'enabled' => true, 'order' => $order++, 'provider_id' => 'ys_ecpay' ];
-				} elseif ( ! isset( $next[ $method_id ]['provider_id'] ) ) {
-					$next[ $method_id ]['provider_id'] = 'ys_ecpay';
-				}
-			}
+			$next  = self::methods_state_after( $state, [ $init ] );
 			if ( $next !== $state ) {
 				$encoded = wp_json_encode( $next );
 				if ( ! is_string( $encoded ) ) {
-					return [ 'ok' => false, 'desired' => [] ];
+					return [ 'ok' => false, 'desired' => [], 'ops' => [] ];
 				}
 				$desired[ $methods_key ] = $encoded;
 			}
 		}
 
-		return [ 'ok' => true, 'desired' => $desired ];
+		return [ 'ok' => true, 'desired' => $desired, 'ops' => $ops ];
 	}
 
-	/** @return array{ok:bool,desired:array<string,string>} */
+	/** @return array{ok:bool,desired:array<string,string>,ops:array<string,array{domain:string,ops:list<array>}>} */
 	private static function lifecycle_methods_setting_desired(
 		string $domain,
 		array $owned_ids_by_alias,
@@ -855,7 +874,7 @@ final class EcpaySettings {
 		array $pending
 	): array {
 		if ( ! class_exists( '\YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState' ) ) {
-			return [ 'ok' => true, 'desired' => [] ];
+			return [ 'ok' => true, 'desired' => [], 'ops' => [] ];
 		}
 		$domain      = sanitize_key( $domain );
 		$methods_key = 'ys_methods_' . $domain . '_state';
@@ -864,7 +883,7 @@ final class EcpaySettings {
 		} else {
 			$probe = Settings::db_probe( $methods_key );
 			if ( ! $probe['ok'] ) {
-				return [ 'ok' => false, 'desired' => [] ];
+				return [ 'ok' => false, 'desired' => [], 'ops' => [] ];
 			}
 			$raw = $probe['existed'] ? $probe['value'] : '';
 		}
@@ -872,23 +891,173 @@ final class EcpaySettings {
 		$state        = is_array( $state ) ? $state : [];
 		$owned_ids    = array_values( array_unique( array_filter( array_map( 'sanitize_key', array_values( $owned_ids_by_alias ) ) ) ) );
 		$selected_ids = array_values( array_unique( array_filter( array_map( 'sanitize_key', $selected_ids ) ) ) );
-		$order        = 0;
-		foreach ( $state as $row ) {
-			if ( is_array( $row ) && isset( $row['order'] ) ) {
-				$order = max( $order, (int) $row['order'] + 1 );
-			}
-		}
-		foreach ( $owned_ids as $method_id ) {
-			if ( ! isset( $state[ $method_id ] ) || ! is_array( $state[ $method_id ] ) ) {
-				$state[ $method_id ] = [ 'order' => $order++ ];
-			}
-			$state[ $method_id ]['enabled']     = in_array( $method_id, $selected_ids, true );
-			$state[ $method_id ]['provider_id'] = 'ys_ecpay';
-		}
-		$encoded = wp_json_encode( $state );
+		$own          = [ 'own', $owned_ids, $selected_ids ];
+		$encoded      = wp_json_encode( self::methods_state_after( $state, [ $own ] ) );
 		return is_string( $encoded )
-			? [ 'ok' => true, 'desired' => [ $methods_key => $encoded ] ]
-			: [ 'ok' => false, 'desired' => [] ];
+			? [ 'ok' => true, 'desired' => [ $methods_key => $encoded ], 'ops' => [ $methods_key => [ 'domain' => $domain, 'ops' => [ $own ] ] ] ]
+			: [ 'ok' => false, 'desired' => [], 'ops' => [] ];
+	}
+
+	/**
+	 * 方式狀態的變更（純計算，只看傳入的 state）。舊核心拿它算整份要寫的值；3.0.4 核心在條件寫入裡套到最新值上，
+	 * 被並行提交搶先時在勝方的值上再算一次。
+	 *
+	 * - init（開啟綠界）：manifest 宣告、還沒有列的方式補成「開、接在既有最大順序後」；有列沒有 provider_id 才補。
+	 * - own（方式頁）：這次負責的方式沒有列就接在最大順序後；enabled 照勾選，provider_id 寫綠界。其他列與欄位不碰。
+	 *
+	 * @param array<string,mixed> $state
+	 * @param list<array>         $ops [ 'init', ids ]｜[ 'own', owned_ids, selected_ids ]
+	 * @return array<string,mixed>
+	 */
+	private static function methods_state_after( array $state, array $ops ): array {
+		foreach ( $ops as $op ) {
+			$order = 0;
+			foreach ( $state as $row ) {
+				if ( is_array( $row ) && isset( $row['order'] ) ) {
+					$order = max( $order, (int) $row['order'] + 1 );
+				}
+			}
+			if ( 'init' === $op[0] ) {
+				foreach ( $op[1] as $method_id ) {
+					if ( ! isset( $state[ $method_id ] ) || ! is_array( $state[ $method_id ] ) ) {
+						$state[ $method_id ] = [ 'enabled' => true, 'order' => $order++, 'provider_id' => 'ys_ecpay' ];
+					} elseif ( ! isset( $state[ $method_id ]['provider_id'] ) ) {
+						$state[ $method_id ]['provider_id'] = 'ys_ecpay';
+					}
+				}
+				continue;
+			}
+			foreach ( $op[1] as $method_id ) {
+				if ( ! isset( $state[ $method_id ] ) || ! is_array( $state[ $method_id ] ) ) {
+					$state[ $method_id ] = [ 'order' => $order++ ];
+				}
+				$state[ $method_id ]['enabled']     = in_array( $method_id, $op[2], true );
+				$state[ $method_id ]['provider_id'] = 'ys_ecpay';
+			}
+		}
+		return $state;
+	}
+
+	/**
+	 * @param array<string,array{domain:string,ops:list<array>}> $into
+	 * @param array<string,array{domain:string,ops:list<array>}> $more
+	 * @return array<string,array{domain:string,ops:list<array>}>
+	 */
+	private static function merge_methods_ops( array $into, array $more ): array {
+		foreach ( $more as $key => $spec ) {
+			if ( isset( $into[ $key ] ) ) {
+				$into[ $key ]['ops'] = array_merge( $into[ $key ]['ops'], $spec['ops'] );
+			} else {
+				$into[ $key ] = $spec;
+			}
+		}
+		return $into;
+	}
+
+	/**
+	 * 方式狀態是各供應商與核心付款設定頁共用的一列。綠界以前拿讀到的
+	 * 快照整份寫回、回滾也整份寫回，會蓋掉同時間別的請求的變更。核心有 mutate_methods_state()（3.0.4 起）時，這次要寫的方式狀態鍵
+	 * 改交它條件寫入：只套本次的變更（methods_state_after()），回傳 false＝存檔失敗。舊核心沒有這個 API，回空陣列＝照舊整份寫。
+	 *
+	 * @param array<string,string>                               $desired
+	 * @param array<string,array{domain:string,ops:list<array>}> $ops
+	 * @return array<string,array{domain:string,ops:list<array>}>
+	 */
+	private static function methods_cas_for( array $desired, array $ops ): array {
+		if ( ! method_exists( 'YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState', 'mutate_methods_state' ) ) {
+			return [];
+		}
+		return array_intersect_key( $ops, $desired );
+	}
+
+	/**
+	 * 交核心條件寫入一份方式狀態。成功回這次實際改到的列（改前、改後；沒有變更＝空陣列），給條件回滾用；失敗回 null。
+	 *
+	 * @param array{domain:string,ops:list<array>} $spec
+	 * @return array<string,array{existed:bool,before:mixed,after:array<string,mixed>}>|null
+	 */
+	private static function commit_methods_state_cas( array $spec ): ?array {
+		$changes = [];
+		$ok      = \YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState::mutate_methods_state(
+			(string) $spec['domain'],
+			static function ( array $state ) use ( $spec, &$changes ): array {
+				// 核心被搶先時會在勝方的值上再呼叫一次：每次都從傳入的 state 重算。
+				$next    = self::methods_state_after( $state, $spec['ops'] );
+				$changes = [];
+				foreach ( $next as $id => $row ) {
+					if ( is_array( $row ) && ( $state[ $id ] ?? null ) !== $row ) {
+						$changes[ $id ] = [ 'existed' => array_key_exists( $id, $state ), 'before' => $state[ $id ] ?? null, 'after' => $row ];
+					}
+				}
+				return $next;
+			}
+		);
+		return true === $ok ? $changes : null;
+	}
+
+	/**
+	 * 條件回滾：只撤回這次寫上去、之後沒被別人改過的欄位（這次補上的列，之後沒人碰過才刪）。別人後來的變更照留。
+	 * 回滾本身也走核心條件寫入；回 false＝回滾失敗。呼叫前要先確認仍持有維護鎖。
+	 *
+	 * @param array<string,array{existed:bool,before:mixed,after:array<string,mixed>}> $changes
+	 */
+	private static function rollback_methods_state_cas( string $domain, array $changes ): bool {
+		if ( [] === $changes ) {
+			return true;
+		}
+		return true === \YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState::mutate_methods_state(
+			$domain,
+			static function ( array $state ) use ( $changes ): array {
+				foreach ( $changes as $id => $change ) {
+					$current = $state[ $id ] ?? null;
+					if ( ! is_array( $change['before'] ) ) {
+						if ( $current === $change['after'] ) {
+							if ( $change['existed'] ) {
+								$state[ $id ] = $change['before'];
+							} else {
+								unset( $state[ $id ] );
+							}
+						}
+						continue;
+					}
+					if ( ! is_array( $current ) ) {
+						continue;
+					}
+					foreach ( $change['after'] as $field => $value ) {
+						$had = array_key_exists( $field, $change['before'] );
+						if ( ( $had && $change['before'][ $field ] === $value )
+							|| ! array_key_exists( $field, $current ) || $current[ $field ] !== $value ) {
+							continue;
+						}
+						if ( $had ) {
+							$current[ $field ] = $change['before'][ $field ];
+						} else {
+							unset( $current[ $field ] );
+						}
+					}
+					$state[ $id ] = $current;
+				}
+				return $state;
+			}
+		);
+	}
+
+	/**
+	 * 撤回這次經核心條件寫入的方式狀態。每一鍵先確認仍持有維護鎖，沒有就不寫。回 false＝有一鍵沒撤回。
+	 *
+	 * @param array<string,array>                                $written     鍵 → commit_methods_state_cas() 的回傳
+	 * @param array<string,array{domain:string,ops:list<array>}> $methods_cas
+	 */
+	private static function rollback_methods_cas_writes( array $written, array $methods_cas, string $owner ): bool {
+		$ok = true;
+		foreach ( $written as $key => $changes ) {
+			if ( ! ProviderMaintenanceLock::fence( $owner ) ) {
+				$ok = false;
+				continue;
+			}
+			$ok = self::rollback_methods_state_cas( (string) $methods_cas[ $key ]['domain'], $changes ) && $ok;
+		}
+		return $ok;
 	}
 
 	/** @return array{ok:bool,desired:array<string,string>} */
@@ -902,6 +1071,14 @@ final class EcpaySettings {
 		}
 		$current = json_decode( $probe['value'], true );
 		if ( ! is_array( $current ) ) {
+			return [ 'ok' => true, 'desired' => [] ];
+		}
+		return self::merge_enabled_list_setting_desired( $key, $current, $owned_ids, $selected_ids );
+	}
+
+	/** @return array{ok:bool,desired:array<string,string>} */
+	private static function merge_enabled_list_setting_desired( string $key, ?array $current, array $owned_ids, array $selected_ids ): array {
+		if ( null === $current ) {
 			return [ 'ok' => true, 'desired' => [] ];
 		}
 		$owned_ids    = array_values( array_unique( array_filter( array_map( 'sanitize_key', $owned_ids ) ) ) );
@@ -924,10 +1101,17 @@ final class EcpaySettings {
 			: [ 'ok' => false, 'desired' => [] ];
 	}
 
-	/** @return array{error:string,release:bool} */
-	private static function commit_settings_map_under_owner( array $desired, string $owner, string $error_prefix ): array {
+	/**
+	 * @param array<string,array{domain:string,ops:list<array>}> $methods_cas methods_cas_for() 的結果：這些鍵交核心條件寫入，
+	 *        在原本的寫入位置寫、不做整份比對與備份，回滾改成條件回滾（rollback_methods_cas_writes()）。
+	 * @return array{error:string,release:bool}
+	 */
+	private static function commit_settings_map_under_owner( array $desired, string $owner, string $error_prefix, array $methods_cas = [] ): array {
 		$backup = [];
 		foreach ( $desired as $key => $value ) {
+			if ( isset( $methods_cas[ $key ] ) ) {
+				continue;
+			}
 			$probe = Settings::db_probe( (string) $key );
 			if ( ! $probe['ok'] ) {
 				return [ 'error' => 'settings_state_read_failed', 'release' => true ];
@@ -938,8 +1122,18 @@ final class EcpaySettings {
 			}
 			$backup[ $key ] = [ 'existed' => $probe['existed'], 'value' => $probe['value'] ];
 		}
-		$commit_ok = true;
+		$commit_ok   = true;
+		$cas_written = [];
 		foreach ( $desired as $key => $value ) {
+			if ( isset( $methods_cas[ $key ] ) ) {
+				$written   = ProviderMaintenanceLock::fence( $owner ) ? self::commit_methods_state_cas( $methods_cas[ $key ] ) : null;
+				$commit_ok = null !== $written;
+				if ( ! $commit_ok ) {
+					break;
+				}
+				$cas_written[ $key ] = $written;
+				continue;
+			}
 			$commit_ok = ProviderMaintenanceLock::fence( $owner )
 				&& Settings::update( (string) $key, (string) $value );
 			$readback = Settings::db_probe( (string) $key );
@@ -952,7 +1146,7 @@ final class EcpaySettings {
 			return [ 'error' => '', 'release' => true ];
 		}
 
-		$rollback_failed = false;
+		$rollback_failed = ! self::rollback_methods_cas_writes( $cas_written, $methods_cas, $owner );
 		foreach ( $backup as $key => $orig ) {
 			if ( ! ProviderMaintenanceLock::fence( $owner ) ) {
 				$rollback_failed = true;
@@ -996,9 +1190,14 @@ final class EcpaySettings {
 			if ( ! $lifecycle['ok'] ) {
 				return 'settings_state_read_failed';
 			}
-			$desired = array_replace( $desired, $lifecycle['desired'] );
+			$desired     = array_replace( $desired, $lifecycle['desired'] );
+			$methods_ops = $lifecycle['ops'];
 
 			if ( 'payment' === $tab ) {
+				$payment_list = self::payment_enabled_list_state();
+				if ( '' !== $payment_list['error'] ) {
+					return $payment_list['error'];
+				}
 				$gateway_ids  = self::payment_gateway_ids();
 				$method_keys  = Settings::payment_method_keys();
 				$aliases      = array_keys( $gateway_ids );
@@ -1006,8 +1205,9 @@ final class EcpaySettings {
 				foreach ( $aliases as $alias ) {
 					$desired[ $method_keys[ $alias ] ] = isset( $_POST[ 'ys_ec_ecpay_' . $alias . '_enabled' ] ) ? '1' : '0';
 				}
-				$list = self::enabled_list_setting_desired(
-					'gateway_enabled_list',
+				$list = self::merge_enabled_list_setting_desired(
+					self::PAYMENT_LIST_KEY,
+					$payment_list['list'],
 					array_values( $gateway_ids ),
 					$selected_ids
 				);
@@ -1015,7 +1215,8 @@ final class EcpaySettings {
 				if ( ! $list['ok'] || ! $methods['ok'] ) {
 					return 'settings_state_read_failed';
 				}
-				$desired = array_replace( $desired, $list['desired'], $methods['desired'] );
+				$desired     = array_replace( $desired, $list['desired'], $methods['desired'] );
+				$methods_ops = self::merge_methods_ops( $methods_ops, $methods['ops'] );
 
 				// 分期期數：正規化後只留綠界載明的合法值。
 				//
@@ -1080,13 +1281,14 @@ final class EcpaySettings {
 				if ( ! $list['ok'] || ! $methods['ok'] ) {
 					return 'settings_state_read_failed';
 				}
-				$desired = array_replace( $desired, $list['desired'], $methods['desired'] );
+				$desired     = array_replace( $desired, $list['desired'], $methods['desired'] );
+				$methods_ops = self::merge_methods_ops( $methods_ops, $methods['ops'] );
 				foreach ( Settings::SENDER_KEYS as $alias => $setting_key ) {
 					$desired[ $setting_key ] = sanitize_text_field( wp_unslash( (string) ( $_POST[ 'ys_ec_ecpay_sender_' . $alias ] ?? '' ) ) );
 				}
 			}
 
-			$result        = self::commit_settings_map_under_owner( $desired, $owner, 'method_lifecycle' );
+			$result        = self::commit_settings_map_under_owner( $desired, $owner, 'method_lifecycle', self::methods_cas_for( $desired, $methods_ops ) );
 			$release_owner = $result['release'];
 			return $result['error'];
 		} finally {
@@ -1118,7 +1320,7 @@ final class EcpaySettings {
 				return 'settings_state_read_failed';
 			}
 			$desired       = array_replace( [ Settings::ENABLED => $enabled ? '1' : '0' ], $lifecycle['desired'] );
-			$result        = self::commit_settings_map_under_owner( $desired, $owner, 'provider_lifecycle' );
+			$result        = self::commit_settings_map_under_owner( $desired, $owner, 'provider_lifecycle', self::methods_cas_for( $desired, $lifecycle['ops'] ) );
 			$release_owner = $result['release'];
 			return $result['error'];
 		} finally {
@@ -1129,39 +1331,37 @@ final class EcpaySettings {
 	}
 
 	/**
-	 * @param array<string,string> $owned_ids_by_alias
-	 * @param array<int,string>   $selected_ids
+	 * 直接讀付款清單，避免快取的預設值把已壞或讀取失敗的清單當成未設定。
+	 * 舊版核心也使用相同的 JSON 字串列表格式。
+	 *
+	 * @return array{error:string,list:list<string>|null}
 	 */
-	private static function sync_lifecycle_methods( string $domain, array $owned_ids_by_alias, array $selected_ids ): void {
-		if ( ! class_exists( '\YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState' ) ) {
-			return;
+	private static function payment_enabled_list_state(): array {
+		global $wpdb;
+		// wpdb 查詢未開始時，get_row() 可能仍讀到上一句的結果。
+		if ( isset( $wpdb->ready ) && ! $wpdb->ready ) {
+			return [ 'error' => 'payment_list_read_failed', 'list' => null ];
 		}
 
-		$state        = \YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState::get_methods_state( $domain );
-		$owned_ids    = array_values( array_unique( array_map( 'sanitize_key', array_values( $owned_ids_by_alias ) ) ) );
-		$selected_ids = array_values( array_unique( array_map( 'sanitize_key', $selected_ids ) ) );
-		$order        = 0;
-
-		foreach ( $state as $row ) {
-			if ( is_array( $row ) && isset( $row['order'] ) ) {
-				$order = max( $order, (int) $row['order'] + 1 );
-			}
+		$probe = Settings::db_probe( self::PAYMENT_LIST_KEY );
+		if ( ! $probe['ok'] ) {
+			return [ 'error' => 'payment_list_read_failed', 'list' => null ];
+		}
+		// SQL NULL 照 db_probe 契約與父版讀法視為未設定：不提示、不擋存檔，也不代寫清單。
+		if ( ! $probe['existed'] || '' === $probe['value'] ) {
+			return [ 'error' => '', 'list' => null ];
 		}
 
-		foreach ( $owned_ids as $method_id ) {
-			if ( '' === $method_id ) {
-				continue;
-			}
-
-			if ( ! isset( $state[ $method_id ] ) || ! is_array( $state[ $method_id ] ) ) {
-				$state[ $method_id ] = [ 'order' => $order++ ];
-			}
-
-			$state[ $method_id ]['enabled']     = in_array( $method_id, $selected_ids, true );
-			$state[ $method_id ]['provider_id'] = 'ys_ecpay';
+		$list = json_decode( $probe['value'] );
+		if ( ! is_array( $list ) ) {
+			return [ 'error' => 'payment_list_malformed', 'list' => null ];
 		}
-
-		\YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState::update_methods_state( $domain, $state );
+		foreach ( $list as $id ) {
+			if ( ! is_string( $id ) || '' === trim( $id ) ) {
+				return [ 'error' => 'payment_list_malformed', 'list' => null ];
+			}
+		}
+		return [ 'error' => '', 'list' => $list ];
 	}
 
 	/**

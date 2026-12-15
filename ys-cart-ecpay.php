@@ -3,7 +3,7 @@
  * Plugin Name: YS CART - ECPay
  * Plugin URI: https://github.com/Ya19880104/ys-cart-ecpay
  * Description: ECPay AIO payment, ECPG bind-card subscription payment and domestic logistics provider for YS CART.
- * Version: 0.5.13
+ * Version: 0.5.14
  * Requires at least: 6.2
  * Requires PHP: 8.2
  * Requires Plugins: ys-cart
@@ -13,7 +13,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'YS_CART_ECPAY_VERSION', '0.5.13' );
+define( 'YS_CART_ECPAY_VERSION', '0.5.14' );
 define( 'YS_CART_ECPAY_FILE', __FILE__ );
 define( 'YS_CART_ECPAY_DIR', plugin_dir_path( __FILE__ ) );
 define( 'YS_CART_ECPAY_URL', plugin_dir_url( __FILE__ ) );
@@ -59,13 +59,18 @@ spl_autoload_register(
  * v0.5.10 raises the floor to 2.67.11: callback identity, provider metadata,
  * scalar TradeNo, and lifecycle status now share one attempt-guarded CAS; Core
  * also performs a final payable-handoff claim before exposing any form/URL.
+ *
+ * 搭配的核心是 3.0.5：放掉舊物流單直接重新建立、送給綠界的物流編號照訂單編號，都要核心 3.0.5。
+ * 執行的最低門檻仍是 2.67.11：裝在 2.67.11 到 3.0.5 之間的核心時收款與物流照原本的方式運作，
+ * 設定頁會寫出要更新到哪一版；低於 2.67.11 才整個不載入。
  */
-define( 'YS_CART_ECPAY_REQUIRES_CORE', '2.67.11' );
+define( 'YS_CART_ECPAY_REQUIRES_CORE', '3.0.5' );
+define( 'YS_CART_ECPAY_RUNTIME_MIN_CORE', '2.67.11' );
 
 add_action(
 	'plugins_loaded',
 	static function (): void {
-		// 🔴 v0.3.0（#2H）：核心缺席時**仍然要讓後台看得見原因**。
+		// 🔴 v0.3.0：核心缺席時**仍然要讓後台看得見原因**。
 		// 直接靜默 return 的結果是：站方只會看到「綠界不見了」，然後去猜。
 		if ( ! class_exists( \YangSheep\Ecommerce\Gateways\YSGatewayRegistry::class )
 			&& ! class_exists( \YangSheep\Ecommerce\Shipping\YSShippingRegistry::class ) ) {

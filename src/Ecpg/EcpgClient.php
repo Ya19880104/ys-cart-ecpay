@@ -32,6 +32,11 @@ use YangSheep\YSCartEcpay\Support\Settings;
  *   - `rejected`         本地前置檢查沒過，**什麼都沒送出**（憑證不完整、維護鎖、送出意圖
  *                        落不了盤）。呼叫端據此安全地讓顧客重試。
  *
+ * 🔴 這四類不看 `ThreeDInfo.ThreeDURL`。綠界要求 3D 驗證時 RtnCode 可能不是 1
+ * （綠界官方 ECPay-API-Skill 文件 `guides/02-payment-ecpg.md:870-871`、`15-troubleshooting.md:455`），
+ * 所以瀏覽器付款的呼叫端（`EcpgPaymentController::authorization_response()`）在依這四類
+ * 判失敗或結果不明之前，先看解得開的 Data 有沒有非空的 ThreeDURL。
+ *
  * 純函式（信封、分類、回呼解碼）是 static，測試直接對拍；網路層走 `wp_remote_post()`。
  */
 class EcpgClient {
@@ -51,9 +56,24 @@ class EcpgClient {
 	/** 綠界：「交易付款結果待確認中，請勿出貨」——結果不明，要查單。 */
 	public const RTN_PENDING_CONFIRMATION = 10300066;
 
-	/** 官方建議：需與銀行連線的 API 逾時至少 30 秒（9053／35596／35630）。 */
-	private const TIMEOUT_AUTHORIZE = 35;
-	private const TIMEOUT_OTHER     = 20;
+	/**
+	 * 交給瀏覽器的 3D 驗證網址，主機必須以這個字尾結尾，而且字尾前至少有一段合法的網域標籤
+	 * （點號邊界：`ecpay.com.tw.evil.example`、`xecpay.com.tw`、裸的 `ecpay.com.tw` 都不算）。
+	 *
+	 * 綠界官方文件沒有寫 ThreeDURL 落在哪個主機（9053 的範例是 `https://3durl.com.tw/...`），
+	 * 寫死主機名會讓沒列到的正式主機全部卡住，所以只限定綠界的網域。stage 與正式的區分
+	 * 不靠主機名，而是靠交付檢查比對回應所用憑證的商店代號與環境
+	 * （`EcpayPaymentAttempt::claim_browser_result_handoff()`）。
+	 */
+	public const THREE_D_HOST_SUFFIX = '.ecpay.com.tw';
+
+	/** 3D 驗證網址不合格的固定代碼。 */
+	public const THREE_D_URL_MALFORMED           = 'three_d_url_malformed';
+	public const THREE_D_URL_NOT_HTTPS           = 'three_d_url_not_https';
+	public const THREE_D_URL_HOST_NOT_ALLOWED    = 'three_d_url_host_not_allowed';
+
+	/** 秒。所有端點相同；官方建議需與銀行連線的 API 逾時至少 30 秒（9053／35596／35630）。 */
+	private const TIMEOUT = 30;
 
 	// ── 純函式 ───────────────────────────────────────────────────────────────
 
@@ -80,34 +100,34 @@ class EcpgClient {
 	 */
 	public static function classify_response( mixed $outer, string $hash_key, string $hash_iv ): array {
 		if ( ! is_array( $outer ) || ! array_key_exists( 'TransCode', $outer ) ) {
-			return self::result( self::OUTCOME_INDETERMINATE, null, '', null, '', null, '綠界回應不是可解讀的站內付 2.0 信封。' );
+			return self::result( self::OUTCOME_INDETERMINATE, null, '', null, '', null, '綠界的回覆不是站內付 2.0 的格式，沒有讀到處理結果。' );
 		}
 		$trans_code = self::parse_result_code( $outer['TransCode'] );
 		$trans_msg  = (string) ( $outer['TransMsg'] ?? '' );
 		if ( null === $trans_code ) {
-			return self::result( self::OUTCOME_INDETERMINATE, null, $trans_msg, null, '', null, '綠界回應的 TransCode 格式無法確認。' );
+			return self::result( self::OUTCOME_INDETERMINATE, null, $trans_msg, null, '', null, '綠界回覆的 TransCode 格式不對，沒有讀到處理結果。' . self::reply_text( $trans_msg ) );
 		}
 		if ( 1 !== $trans_code ) {
 			// 傳輸資料未被接受（MerchantID／Timestamp／解密失敗）：綠界沒有處理任何交易。
-			return self::result( self::OUTCOME_PROVIDER_FAILED, $trans_code, $trans_msg, null, '', null, '綠界拒絕請求（TransCode ' . ( $trans_code ?? '?' ) . '）：' . $trans_msg );
+			return self::result( self::OUTCOME_PROVIDER_FAILED, $trans_code, $trans_msg, null, '', null, '綠界沒有接受這次傳送的資料（TransCode ' . ( $trans_code ?? '?' ) . '）。' . self::reply_text( $trans_msg ) );
 		}
 		$cipher = $outer['Data'] ?? null;
 		$data   = is_string( $cipher ) && '' !== $cipher ? EcpgAesCodec::decrypt( $cipher, $hash_key, $hash_iv ) : null;
 		if ( null === $data ) {
-			return self::result( self::OUTCOME_INDETERMINATE, $trans_code, $trans_msg, null, '', null, '綠界回應的 Data 無法以目前金鑰解密。' );
+			return self::result( self::OUTCOME_INDETERMINATE, $trans_code, $trans_msg, null, '', null, '綠界回覆的 Data 用目前的 HashKey、HashIV 解不開，沒有讀到處理結果。' );
 		}
 		$rtn_code = self::parse_result_code( $data['RtnCode'] ?? null );
 		$rtn_msg  = (string) ( $data['RtnMsg'] ?? '' );
 		if ( null === $rtn_code ) {
-			return self::result( self::OUTCOME_INDETERMINATE, $trans_code, $trans_msg, null, $rtn_msg, $data, '綠界回應的 RtnCode 格式無法確認。' );
+			return self::result( self::OUTCOME_INDETERMINATE, $trans_code, $trans_msg, null, $rtn_msg, $data, '綠界回覆的 RtnCode 格式不對，沒有讀到處理結果。' . self::reply_text( $rtn_msg ) );
 		}
 		if ( 1 === $rtn_code ) {
 			return self::result( self::OUTCOME_SUCCESS, $trans_code, $trans_msg, $rtn_code, $rtn_msg, $data, '' );
 		}
 		if ( self::RTN_PENDING_CONFIRMATION === $rtn_code ) {
-			return self::result( self::OUTCOME_INDETERMINATE, $trans_code, $trans_msg, $rtn_code, $rtn_msg, $data, '綠界回報交易付款結果待確認中（10300066）。' );
+			return self::result( self::OUTCOME_INDETERMINATE, $trans_code, $trans_msg, $rtn_code, $rtn_msg, $data, '綠界回報這筆交易還沒有付款結果（RtnCode 10300066）。' . self::reply_text( $rtn_msg ) );
 		}
-		return self::result( self::OUTCOME_PROVIDER_FAILED, $trans_code, $trans_msg, $rtn_code, $rtn_msg, $data, '綠界回報失敗（RtnCode ' . ( $rtn_code ?? '?' ) . '）：' . $rtn_msg );
+		return self::result( self::OUTCOME_PROVIDER_FAILED, $trans_code, $trans_msg, $rtn_code, $rtn_msg, $data, '綠界回覆這次沒有成功（RtnCode ' . ( $rtn_code ?? '?' ) . '）。' . self::reply_text( $rtn_msg ) );
 	}
 
 	/**
@@ -160,6 +180,50 @@ class EcpgClient {
 	public static function three_d_url( array $data ): string {
 		$info = $data['ThreeDInfo'] ?? null;
 		return is_array( $info ) ? trim( (string) ( $info['ThreeDURL'] ?? '' ) ) : '';
+	}
+
+	/**
+	 * 3D 驗證網址能不能交給瀏覽器：必須是 https、主機以 {@see self::THREE_D_HOST_SUFFIX} 結尾
+	 * （點號邊界，字尾前每一段都是合法網域標籤）、沒有帳密段、連接埠只能省略或 443，
+	 * 也不能含空白、控制字元或反斜線。
+	 *
+	 * @return string 合格回 ''；否則回 THREE_D_URL_* 固定代碼
+	 */
+	public static function three_d_url_rejection( string $url ): string {
+		if ( '' === $url || strlen( $url ) > 8192 || 1 === preg_match( '/[\x00-\x20\x7F\\\\]/', $url ) ) {
+			return self::THREE_D_URL_MALFORMED;
+		}
+		$parts = parse_url( $url );
+		if ( ! is_array( $parts ) ) {
+			return self::THREE_D_URL_MALFORMED;
+		}
+		if ( 'https' !== strtolower( (string) ( $parts['scheme'] ?? '' ) ) ) {
+			return self::THREE_D_URL_NOT_HTTPS;
+		}
+		if ( isset( $parts['user'] ) || isset( $parts['pass'] )
+			|| ( isset( $parts['port'] ) && 443 !== (int) $parts['port'] ) ) {
+			return self::THREE_D_URL_MALFORMED;
+		}
+		$host = strtolower( (string) ( $parts['host'] ?? '' ) );
+		if ( '' === $host ) {
+			return self::THREE_D_URL_MALFORMED;
+		}
+		if ( strlen( $host ) > 253 || ! str_ends_with( $host, self::THREE_D_HOST_SUFFIX ) ) {
+			return self::THREE_D_URL_HOST_NOT_ALLOWED;
+		}
+		$labels = substr( $host, 0, - strlen( self::THREE_D_HOST_SUFFIX ) );
+		return 1 === preg_match( '/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/D', $labels )
+			? ''
+			: self::THREE_D_URL_HOST_NOT_ALLOWED;
+	}
+
+	/**
+	 * 只取 3D 驗證網址的主機名給 log 用（不帶路徑與查詢字串）；取不到或含主機名以外的字元回 ''。
+	 */
+	public static function three_d_url_host( string $url ): string {
+		$host = parse_url( $url, PHP_URL_HOST );
+		$host = is_string( $host ) ? strtolower( $host ) : '';
+		return 1 === preg_match( '/^[a-z0-9.-]{1,253}$/D', $host ) ? $host : '';
 	}
 
 	// ── 端點 ───────────────────────────────────────────────────────────────────
@@ -233,20 +297,20 @@ class EcpgClient {
 	 *
 	 * `PlatformID`（空字串＝一般特店）與 `MerchantID` 由這裡統一補進 Data，呼叫端只管業務欄位。
 	 *
-	 * @param bool $authorizes 這個端點會不會造成授權／扣款。會的話：逾時較長，且**送出前**
+	 * @param bool $authorizes 這個端點會不會造成授權／扣款。會的話：**送出前**
 	 *                         必須把 dispatch 標成 submitted（落不了盤就不送）。
 	 * @return array{outcome:string,sent:bool,trans_code:?int,trans_msg:string,rtn_code:?int,rtn_msg:string,data:?array,message:string,http_status:int}
 	 */
 	public function post( string $path, array $data, bool $authorizes, bool $trade_domain = false, ?callable $pre_send_guard = null, ?callable $pre_submit_guard = null ): array {
-		// 🔴 R14 reader lease：與 AIO 客戶端同一條規則——設定 commit 期間不得用可能被
+		// 🔴 reader lease：與 AIO 客戶端同一條規則——設定 commit 期間不得用可能被
 		// 回滾的金鑰簽任何請求。拿不到 lease＝未送出。
 		$lease = ProviderMaintenanceLock::reader_lease();
 		if ( null === $lease ) {
-			return self::not_sent( '綠界設定維護中（簽章憑證變更進行中或前次變更未完成），未送出任何請求。' );
+			return self::not_sent( '綠界設定維護中：設定正在儲存，或上一次儲存沒有完成，這次沒有送出任何資料給綠界。請到綠界設定頁確認已儲存，再重新操作一次。' );
 		}
 		$credentials = Settings::payment_credentials();
 		if ( '' === $credentials['merchant_id'] || '' === $credentials['hash_key'] || '' === $credentials['hash_iv'] ) {
-			return self::not_sent( '綠界金流設定不完整，未送出任何請求。' );
+			return self::not_sent( '綠界金流設定不完整，這次沒有送出任何資料給綠界。請到綠界設定頁核對商店代號、HashKey 和 HashIV。' );
 		}
 		$credential_context = [
 			'merchant_id' => (string) $credentials['merchant_id'],
@@ -257,11 +321,11 @@ class EcpgClient {
 		try {
 			$envelope = self::build_envelope( $credentials['merchant_id'], $payload, $credentials['hash_key'], $credentials['hash_iv'] );
 		} catch ( \Throwable $e ) {
-			return self::not_sent( '綠界請求無法加密：' . $e->getMessage() );
+			return self::not_sent( '送給綠界的資料沒有加密成功，這次沒有送出任何資料給綠界。' . $e->getMessage() );
 		}
 
 		if ( ! ProviderMaintenanceLock::reader_fence( $lease->token ) ) {
-			return self::not_sent( '綠界設定維護窗與本次請求重疊，未送出任何請求。' );
+			return self::not_sent( '送出前綠界設定正在儲存，所以這次沒有送出任何資料給綠界。請重新操作一次。' );
 		}
 		// 續扣的 provider identity 必須以這份實際加密／送出的 snapshot 綁定，且在
 		// dispatch submitted 之前完成。這個 hook 與下方 browser pre-send guard 的
@@ -274,28 +338,28 @@ class EcpgClient {
 				$prepared = false;
 			}
 			if ( ! $prepared ) {
-				return self::not_sent( '付款商店身分寫入失敗，未送出任何請求。' );
+				return self::not_sent( '沒有收到付款資料寫入完成的回覆，這次沒有送出任何資料給綠界。請重新整理訂單頁後再操作一次。' );
 			}
 			// hook 可能碰 DB；再次續租自己的 reader row，避免逾期被 writer 收割後送出。
 			if ( ! ProviderMaintenanceLock::reader_fence( $lease->token ) ) {
-				return self::not_sent( '綠界設定維護窗與本次請求重疊，未送出任何請求。' );
+				return self::not_sent( '送出前綠界設定正在儲存，所以這次沒有送出任何資料給綠界。請重新操作一次。' );
 			}
 		}
 
-		// 🔴 會授權的端點：送出意圖必須在網路呼叫之前落盤（v2.57.0 #2H，與 PayUni requester 同式）。
+		// 🔴 會授權的端點：送出意圖必須在網路呼叫之前落盤（v2.57.0，與 PayUni requester 同式）。
 		// dispatch 停在 reserved 是「確定什麼都沒送出」的唯一證據；這裡翻成 submitted 之後，
 		// 連線中斷／逾時才會被正確判為結果不明而不是可重試的失敗。
 		if ( $authorizes
 			&& class_exists( '\YangSheep\Ecommerce\Services\Payment\YSPaymentDispatch' )
 			&& method_exists( '\YangSheep\Ecommerce\Services\Payment\YSPaymentDispatch', 'mark_submitted_from_context' )
 			&& ! \YangSheep\Ecommerce\Services\Payment\YSPaymentDispatch::mark_submitted_from_context() ) {
-			return self::not_sent( '付款資料寫入失敗，未送出任何請求。' );
+			return self::not_sent( '沒有收到付款資料寫入完成的回覆，這次沒有送出任何資料給綠界。請重新整理訂單頁後再操作一次。' );
 		}
 
 		$host = $trade_domain ? self::trade_host( $credentials['test_mode'] ) : self::token_host( $credentials['test_mode'] );
 		$body = json_encode( $envelope );
 		if ( false === $body ) {
-			return self::not_sent( '綠界請求信封無法序列化。' );
+			return self::not_sent( '送給綠界的資料沒有組成，這次沒有送出任何資料給綠界。請重新操作一次。' );
 		}
 		if ( null !== $pre_send_guard ) {
 			try {
@@ -310,7 +374,7 @@ class EcpgClient {
 		}
 
 		$response = wp_remote_post( $host . $path, [
-			'timeout'     => $authorizes ? self::TIMEOUT_AUTHORIZE : self::TIMEOUT_OTHER,
+			'timeout'     => self::TIMEOUT,
 			'redirection' => 0,
 			'sslverify'   => true,
 			'headers'     => [ 'Content-Type' => 'application/json; charset=utf-8', 'Accept' => 'application/json' ],
@@ -319,13 +383,13 @@ class EcpgClient {
 
 		// 🔴 傳輸層失敗永遠是 indeterminate：只證明我們沒收到回應，不證明綠界沒收到請求。
 		if ( is_wp_error( $response ) ) {
-			return self::result( self::OUTCOME_INDETERMINATE, null, '', null, '', null, '無法連線綠界：' . $response->get_error_message() ) + [ 'sent' => true, 'http_status' => 0 ];
+			return self::result( self::OUTCOME_INDETERMINATE, null, '', null, '', null, '連線綠界時發生錯誤，沒有收到綠界完整的回覆。連線時的錯誤：「' . $response->get_error_message() . '」。' ) + [ 'sent' => true, 'http_status' => 0 ];
 		}
 
 		$status = (int) wp_remote_retrieve_response_code( $response );
 		$raw    = (string) wp_remote_retrieve_body( $response );
 		if ( 200 !== $status ) {
-			return self::result( self::OUTCOME_INDETERMINATE, null, '', null, '', null, '綠界回應 HTTP ' . $status . '。' ) + [ 'sent' => true, 'http_status' => $status ];
+			return self::result( self::OUTCOME_INDETERMINATE, null, '', null, '', null, '綠界回覆 HTTP ' . $status . '，沒有讀到處理結果。' ) + [ 'sent' => true, 'http_status' => $status ];
 		}
 
 		$classified = self::classify_response( json_decode( $raw, true ), $credentials['hash_key'], $credentials['hash_iv'] );
@@ -335,6 +399,11 @@ class EcpgClient {
 	/** @return array{outcome:string,sent:bool,trans_code:?int,trans_msg:string,rtn_code:?int,rtn_msg:string,data:?array,message:string,http_status:int} */
 	private static function not_sent( string $message ): array {
 		return self::result( self::OUTCOME_REJECTED, null, '', null, '', null, $message ) + [ 'sent' => false, 'http_status' => 0 ];
+	}
+
+	/** 綠界回覆的原文，註明是綠界回的內容；空白時回空字串。 */
+	private static function reply_text( string $text ): string {
+		return '' === trim( $text ) ? '' : '綠界回覆的內容：「' . $text . '」。';
 	}
 
 	/** @return array{outcome:string,trans_code:?int,trans_msg:string,rtn_code:?int,rtn_msg:string,data:?array,message:string} */

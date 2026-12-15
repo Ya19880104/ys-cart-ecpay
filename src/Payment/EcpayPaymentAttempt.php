@@ -5,10 +5,12 @@ namespace YangSheep\YSCartEcpay\Payment;
 
 defined( 'ABSPATH' ) || exit;
 
+use YangSheep\Ecommerce\Services\Payment\YSBankTransferMethodId;
 use YangSheep\Ecommerce\Services\Payment\YSPaymentAttempt;
 use YangSheep\Ecommerce\Services\Payment\YSPaymentDispatch;
 use YangSheep\Ecommerce\Services\Payment\YSPaymentDetailStore;
 use YangSheep\Ecommerce\Models\YSOrder;
+use YangSheep\YSCartEcpay\Support\EcpayAmount;
 use YangSheep\YSCartEcpay\Support\DetailWriteOutcome;
 use YangSheep\YSCartEcpay\Support\OrderPaymentDetail;
 use YangSheep\YSCartEcpay\Support\Settings;
@@ -49,7 +51,6 @@ final class EcpayPaymentAttempt {
 		'ys_ec_shopline_atm' => true,
 	];
 	private const KNOWN_NON_DELAYED_GATEWAYS = [
-		'ys_ec_bank_transfer'            => true,
 		'ys_ec_cod'                      => true,
 		'ys_ec_pickup_onsite'            => true,
 		'ys_ec_test_pay'                 => true,
@@ -136,7 +137,7 @@ final class EcpayPaymentAttempt {
 			return array_replace( $base, [
 				'recognized' => array_key_exists( self::LATE_SETTLEMENT_KEY, $detail ),
 				'reason'     => 'ecpay_predecessor_unreadable',
-				'message'    => '先前綠界付款紀錄無法安全確認，請聯繫客服。',
+				'message'    => '這張訂單先前的綠界付款紀錄讀不出來，要先由本店核對，才能重新付款。請不要另外再付款，並聯絡本店。',
 			] );
 		}
 
@@ -148,7 +149,7 @@ final class EcpayPaymentAttempt {
 				return array_replace( $base, [
 					'recognized' => true,
 					'reason'     => 'ecpay_predecessor_unreadable',
-					'message'    => '先前綠界付款紀錄無法安全確認，請聯繫客服。',
+					'message'    => '這張訂單先前的綠界付款紀錄讀不出來，要先由本店核對，才能重新付款。請不要另外再付款，並聯絡本店。',
 				] );
 			}
 			if ( self::LATE_STATE_PAID_MANUAL === $entry['state']
@@ -156,7 +157,7 @@ final class EcpayPaymentAttempt {
 				return array_replace( $base, [
 					'recognized' => true,
 					'reason'     => 'ecpay_predecessor_unresolved',
-					'message'    => '先前綠界付款有成功結果需要確認，請先由客服完成人工對帳。',
+					'message'    => '綠界回報這張訂單先前有一筆付款成功，要先由本店核對這筆款項。請不要另外再付款，並聯絡本店。',
 				] );
 			}
 			$has_open = $has_open || self::LATE_STATE_OPEN === $entry['state'];
@@ -196,7 +197,7 @@ final class EcpayPaymentAttempt {
 		if ( count( $ledger['entries'] ) >= self::LATE_MAX_ENTRIES ) {
 			return array_replace( $base, [
 				'reason'  => 'ecpay_predecessor_capacity_reached',
-				'message' => '此訂單已有多筆綠界歷史付款紀錄，請由客服人工處理。',
+				'message' => '這張訂單的綠界付款紀錄筆數已達上限，要先由本店核對，才能重新付款。請聯絡本店，並提供訂單編號。',
 			] );
 		}
 
@@ -244,7 +245,7 @@ final class EcpayPaymentAttempt {
 			|| ! is_int( $handoff['claimed_at'] ?? null ) || $handoff['claimed_at'] <= 0 ) {
 			return array_replace( $base, [
 				'reason'  => 'ecpay_predecessor_custody_unavailable',
-				'message' => '綠界付款嘗試保管資料無法安全確認，請聯繫客服。',
+				'message' => '這張訂單的綠界繳費資料不完整，或和訂單內容不符，要先由本店核對，才能重新付款。請不要另外再付款，並聯絡本店。',
 			] );
 		}
 
@@ -252,7 +253,7 @@ final class EcpayPaymentAttempt {
 		if ( isset( $ledger['entries'][ $entry_key ] ) ) {
 			return array_replace( $base, [
 				'reason'  => 'ecpay_predecessor_unresolved',
-				'message' => '此綠界付款嘗試已被保存，請由客服確認後續狀態。',
+				'message' => '這筆綠界付款已經記在先前的付款紀錄裡，要先由本店核對，才能重新付款。請不要另外再付款，並聯絡本店。',
 			] );
 		}
 
@@ -401,8 +402,7 @@ final class EcpayPaymentAttempt {
 	): string {
 		$order_id = (int) ( $order->id ?? 0 );
 		$mtn = (string) ( $params['MerchantTradeNo'] ?? '' );
-		$amount_raw = (string) ( $params['TradeAmt'] ?? '' );
-		$amount = 1 === preg_match( '/^[1-9][0-9]*$/D', $amount_raw ) ? (int) $amount_raw : 0;
+		$amount = EcpayAmount::from_wire( $params['TradeAmt'] ?? null ) ?? 0;
 		// Do not let the late interceptor swallow a malformed *current* callback.
 		// Until a canonical MTN can name an exact durable receipt, the ordinary
 		// current-attempt controller remains the authority for validation/response.
@@ -564,6 +564,43 @@ final class EcpayPaymentAttempt {
 			}
 		}
 		return self::LATE_CALLBACK_RETRY;
+	}
+
+	/**
+	 * 從已落盤的前手款憑據抽出店家提醒的固定前像；不改歷史帳本或現行嘗試。
+	 * 同一前手已收款之後的另一個成功 TradeNo 會存為 divergent_after_paid，仍是需要提醒店家的真款。
+	 *
+	 * @return array{entry_key:string,entry:array<string,mixed>,trade_no:string,amount:int,duplicate:bool}|null
+	 */
+	public static function historical_paid_notice_claim( object $order, array $detail, array $params, string $merchant_id, string $environment ): ?array {
+		$order_id = (int) ( $order->id ?? 0 );
+		$mtn = (string) ( $params['MerchantTradeNo'] ?? '' );
+		$amount_raw = (string) ( $params['TradeAmt'] ?? '' );
+		$amount = 1 === preg_match( '/^[1-9][0-9]*$/D', $amount_raw ) ? (int) $amount_raw : 0;
+		$trade_no = self::provider_trade_no( $params['TradeNo'] ?? null );
+		if ( $order_id <= 0 || ! self::canonical_merchant_trade_no( $mtn ) || $amount <= 0 || null === $trade_no
+			|| '1' !== (string) ( $params['RtnCode'] ?? '' ) || '' === $merchant_id || ! in_array( $environment, [ 'stage', 'live' ], true ) ) { return null; }
+		$ledger = self::late_ledger( $detail );
+		$key = hash( 'sha256', 'ecpay|' . $order_id . '|' . $mtn );
+		$entry = null === $ledger ? null : ( $ledger['entries'][$key] ?? null );
+		if ( ! is_array( $entry ) || ! self::valid_late_entry_for_order( $key, $entry, $order_id )
+			|| self::LATE_STATE_PAID_MANUAL !== $entry['state']
+			|| ! self::late_callback_matches( $entry, $params, $merchant_id, $environment, self::ACTION_SUCCESS, $amount ) ) { return null; }
+		$evidence = self::late_callback_digest( $params, self::ACTION_SUCCESS );
+		if ( ! hash_equals( $trade_no, $entry['last_trade_no'] ) || ! hash_equals( $evidence, $entry['last_callback_evidence_digest'] ) ) {
+			$anomaly_key = hash( 'sha256', 'ecpay-anomaly|' . $order_id . '|' . $mtn . '|divergent_after_paid|' . $evidence );
+			$anomaly = $entry['anomalies'][$anomaly_key] ?? null;
+			$expected = [
+				'schema' => 1, 'reason' => 'divergent_after_paid', 'action' => self::ACTION_SUCCESS, 'rtn_code' => '1',
+				'amount' => $amount, 'trade_no' => $trade_no, 'merchant_digest' => hash( 'sha256', $merchant_id ),
+				'environment' => $environment, 'evidence_digest' => $evidence,
+			];
+			if ( ! is_array( $anomaly ) ) { return null; }
+			foreach ( $expected as $field => $value ) {
+				if ( ! array_key_exists( $field, $anomaly ) || $anomaly[$field] !== $value ) { return null; }
+			}
+		}
+		return [ 'entry_key' => $key, 'entry' => $entry, 'trade_no' => $trade_no, 'amount' => $amount, 'duplicate' => ! hash_equals( $trade_no, $entry['last_trade_no'] ) ];
 	}
 
 	/**
@@ -1034,8 +1071,6 @@ final class EcpayPaymentAttempt {
 					|| ! self::successor_dispatch_allows( $detail, $order_id, $fresh_row )
 					|| 'ecpay' !== ( $detail['payment_provider'] ?? null )
 					|| $gateway_id !== ( $detail['payment_method'] ?? null )
-					|| ! ( is_int( $charged_amount ) || ( is_string( $charged_amount ) && 1 === preg_match( '/^[1-9][0-9]*$/D', $charged_amount ) ) )
-					|| (int) $charged_amount <= 0
 					|| ! is_string( $detail['ecpay_environment'] ?? null )
 					|| ! is_string( $detail['ecpay_merchant_id'] ?? null )
 					|| ! self::modern_dispatch_matches(
@@ -1284,6 +1319,26 @@ final class EcpayPaymentAttempt {
 	 * Provider data is deliberately not persisted here. The handoff marker is
 	 * only a one-time browser capability; the later callback still owns payment
 	 * settlement through the normal lifecycle CAS.
+	 *
+	 * `$reported_amount` 為 null 表示綠界回應沒有帶金額：CreatePayment「需 3D 驗證」的
+	 * 回應（官方規格 9053「建立交易」，技能指南 02-payment-ecpg.md「情境 B」）OrderInfo 只有
+	 * MerchantTradeNo，沒有 TradeAmt 也沒有 CardInfo。此時在 CAS 內改用這次付款嘗試自己記錄、
+	 * 建單時送出的 `ecpay_charged_amount`（必須是正規正整數）交給 callback_claim；回應有帶
+	 * 金額時照舊以回報金額比對，回報 0 或不是正整數一律拒絕。商店代號、環境、MerchantTradeNo、
+	 * 付款嘗試、瀏覽器授權（nonce、fingerprint、operation_key）與一次性交付的檢查都不變。
+	 * 沒帶金額時，交付當下沒有「綠界回報的金額等於送出金額」這項證據；金額改由之後的
+	 * ReturnURL／OrderResultURL 回呼與查單核對 TradeAmt 等於 `ecpay_charged_amount` 才標已付款。
+	 *
+	 * `$reason` 回報結果：交付成功為 ''；拒絕時是下列固定代碼之一，只供 log 診斷，不含任何
+	 * 卡號、token、金鑰或個資。
+	 *   - 送出前：order_invalid、trade_no_invalid、merchant_mismatch、amount_invalid、
+	 *     browser_token_invalid、environment_invalid、random_unavailable
+	 *   - CAS 內：row_mismatch、owner_mismatch、successor_blocked、authorization_missing、
+	 *     authorization_already_handed_off、authorization_not_sent、nonce_mismatch、
+	 *     fingerprint_mismatch、operation_mismatch、trade_no_mismatch、recorded_amount_invalid、
+	 *     amount_mismatch、attempt_mismatch（記錄金額不正規時，owner 檢查先擋下，代碼是
+	 *     owner_mismatch；recorded_amount_invalid 是其後的雙重保險）
+	 *   - 寫入：store_failed（檢查都過了但沒寫進去）
 	 */
 	public static function claim_browser_result_handoff(
 		int $order_id,
@@ -1295,27 +1350,38 @@ final class EcpayPaymentAttempt {
 		string $environment,
 		string $reported_merchant_id,
 		string $reported_merchant_trade_no,
-		int $reported_amount
+		?int $reported_amount,
+		?string &$reason = null
 	): bool {
-		if ( $order_id <= 0
-			|| ! self::canonical_gateway( $gateway_id )
-			|| ! self::canonical_merchant_trade_no( $browser_merchant_trade_no )
-			|| ! self::canonical_merchant_trade_no( $reported_merchant_trade_no )
-			|| '' === $reported_merchant_id
-			|| $reported_amount <= 0
-			|| 1 !== preg_match( '/^[a-f0-9]{32}$/D', $fingerprint )
-			|| 1 !== preg_match( '/^[a-f0-9]{32}$/D', $claim_nonce )
+		$reason = '';
+		if ( $order_id <= 0 || ! self::canonical_gateway( $gateway_id ) ) {
+			$reason = 'order_invalid';
+		} elseif ( ! self::canonical_merchant_trade_no( $browser_merchant_trade_no )
+			|| ! self::canonical_merchant_trade_no( $reported_merchant_trade_no ) ) {
+			$reason = 'trade_no_invalid';
+		} elseif ( '' === $reported_merchant_id
 			|| '' === $credential_merchant_id
-			|| ! hash_equals( $credential_merchant_id, $reported_merchant_id )
-			|| ! in_array( $environment, [ 'stage', 'live' ], true ) ) {
+			|| ! hash_equals( $credential_merchant_id, $reported_merchant_id ) ) {
+			$reason = 'merchant_mismatch';
+		} elseif ( null !== $reported_amount && $reported_amount <= 0 ) {
+			$reason = 'amount_invalid';
+		} elseif ( 1 !== preg_match( '/^[a-f0-9]{32}$/D', $fingerprint )
+			|| 1 !== preg_match( '/^[a-f0-9]{32}$/D', $claim_nonce ) ) {
+			$reason = 'browser_token_invalid';
+		} elseif ( ! in_array( $environment, [ 'stage', 'live' ], true ) ) {
+			$reason = 'environment_invalid';
+		}
+		if ( '' !== $reason ) {
 			return false;
 		}
 		try {
 			$handoff_nonce = bin2hex( random_bytes( 16 ) );
 		} catch ( \Throwable $error ) {
 			unset( $error );
+			$reason = 'random_unavailable';
 			return false;
 		}
+		$cas_reason = '';
 		$outcome = OrderPaymentDetail::mutate(
 			$order_id,
 			static function ( array $detail, int $cas_attempt, &$decision, ?object $fresh_row = null ) use (
@@ -1329,32 +1395,72 @@ final class EcpayPaymentAttempt {
 				$reported_merchant_trade_no,
 				$reported_amount,
 				$environment,
-				$handoff_nonce
+				$handoff_nonce,
+				&$cas_reason
 			): ?array {
 				unset( $cas_attempt );
-				if ( ! self::fresh_gateway_row_matches( $fresh_row, $gateway_id )
-					|| ! self::browser_owner_matches_identity(
-						$detail,
-						$order_id,
-						$gateway_id,
-						$browser_merchant_trade_no,
-						$fingerprint,
-						$credential_merchant_id,
-						$environment
-					)
-					|| ! self::successor_dispatch_allows( $detail, $order_id, $fresh_row ) ) {
+				$cas_reason = '';
+				if ( ! self::fresh_gateway_row_matches( $fresh_row, $gateway_id ) ) {
+					$cas_reason = 'row_mismatch';
+				} elseif ( ! self::browser_owner_matches_identity(
+					$detail,
+					$order_id,
+					$gateway_id,
+					$browser_merchant_trade_no,
+					$fingerprint,
+					$credential_merchant_id,
+					$environment
+				) ) {
+					$cas_reason = 'owner_mismatch';
+				} elseif ( ! self::successor_dispatch_allows( $detail, $order_id, $fresh_row ) ) {
+					$cas_reason = 'successor_blocked';
+				}
+				if ( '' !== $cas_reason ) {
 					$decision = YSPaymentDetailStore::STALE;
 					return null;
 				}
 				$record        = YSPaymentDispatch::current( $detail );
 				$authorization = $record['ecpay_browser_authorization'] ?? null;
-				if ( ! is_array( $authorization )
-					|| 'sent' !== ( $authorization['state'] ?? null )
-					|| ! is_string( $authorization['nonce'] ?? null )
-					|| ! hash_equals( $claim_nonce, $authorization['nonce'] )
-					|| ! hash_equals( $fingerprint, (string) ( $authorization['fingerprint'] ?? '' ) )
-					|| ! hash_equals( (string) ( $record['operation_key'] ?? '' ), (string) ( $authorization['operation_key'] ?? '' ) ) ) {
+				if ( ! is_array( $authorization ) ) {
+					$cas_reason = 'authorization_missing';
+				} elseif ( 'handed_off' === ( $authorization['state'] ?? null ) ) {
+					$cas_reason = 'authorization_already_handed_off';
+				} elseif ( 'sent' !== ( $authorization['state'] ?? null ) ) {
+					$cas_reason = 'authorization_not_sent';
+				} elseif ( ! is_string( $authorization['nonce'] ?? null )
+					|| ! hash_equals( $claim_nonce, $authorization['nonce'] ) ) {
+					$cas_reason = 'nonce_mismatch';
+				} elseif ( ! hash_equals( $fingerprint, (string) ( $authorization['fingerprint'] ?? '' ) ) ) {
+					$cas_reason = 'fingerprint_mismatch';
+				} elseif ( ! hash_equals( (string) ( $record['operation_key'] ?? '' ), (string) ( $authorization['operation_key'] ?? '' ) ) ) {
+					$cas_reason = 'operation_mismatch';
+				}
+				if ( '' !== $cas_reason ) {
 					$decision = 'browser_result_not_owned';
+					return null;
+				}
+				if ( ! hash_equals( $browser_merchant_trade_no, $reported_merchant_trade_no ) ) {
+					$cas_reason = 'trade_no_mismatch';
+					$decision   = YSPaymentDetailStore::STALE;
+					return null;
+				}
+
+				// 綠界沒回報金額（null）時，以這份最新付款明細裡、這次嘗試建單時送出的金額交給
+				// callback_claim；記錄不是正規正整數就不交付。
+				$claim_amount = $reported_amount;
+				if ( null === $claim_amount ) {
+					$recorded_amount = $detail['ecpay_charged_amount'] ?? null;
+					if ( ! self::required_positive_amount_value( $recorded_amount ) ) {
+						$cas_reason = 'recorded_amount_invalid';
+						$decision   = YSPaymentDetailStore::STALE;
+						return null;
+					}
+					$claim_amount = (int) $recorded_amount;
+				}
+				// callback_claim 的 modern 分支同樣要求這一條；先單獨檢查，只是為了給出固定代碼。
+				if ( ! self::required_positive_amount( $detail, 'ecpay_charged_amount', $claim_amount ) ) {
+					$cas_reason = 'amount_mismatch';
+					$decision   = YSPaymentDetailStore::STALE;
 					return null;
 				}
 
@@ -1368,15 +1474,15 @@ final class EcpayPaymentAttempt {
 					$fresh_order,
 					$detail,
 					$reported_merchant_trade_no,
-					$reported_amount,
+					$claim_amount,
 					$reported_merchant_id,
 					$environment,
 					self::ACTION_SUCCESS
 				);
 				if ( ! is_array( $provider_claim )
-					|| 'modern' !== ( $provider_claim['mode'] ?? null )
-					|| ! hash_equals( $browser_merchant_trade_no, $reported_merchant_trade_no ) ) {
-					$decision = YSPaymentDetailStore::STALE;
+					|| 'modern' !== ( $provider_claim['mode'] ?? null ) ) {
+					$cas_reason = 'attempt_mismatch';
+					$decision   = YSPaymentDetailStore::STALE;
 					return null;
 				}
 
@@ -1394,7 +1500,9 @@ final class EcpayPaymentAttempt {
 			'pending',
 			[ 'gateway_id', 'payment_method', 'currency', 'total' ]
 		);
-		return $outcome->is_persisted() && hash_equals( $handoff_nonce, (string) $outcome->get_decision() );
+		$handed_off = $outcome->is_persisted() && hash_equals( $handoff_nonce, (string) $outcome->get_decision() );
+		$reason = $handed_off ? '' : ( '' !== $cas_reason ? $cas_reason : 'store_failed' );
+		return $handed_off;
 	}
 
 	/** Release only a pre-send reservation; a sent claim is never rewound. */
@@ -1682,7 +1790,11 @@ final class EcpayPaymentAttempt {
 			}
 			$existing_without_time = $existing;
 			unset( $existing_without_time['recorded_at'] );
-			return $anomaly === $existing_without_time ? $entry : null;
+			if ( count( $anomaly ) !== count( $existing_without_time ) ) { return null; }
+			foreach ( $anomaly as $field => $value ) {
+				if ( ! array_key_exists( $field, $existing_without_time ) || $existing_without_time[$field] !== $value ) { return null; }
+			}
+			return $entry;
 		}
 		if ( count( $anomalies ) >= self::LATE_MAX_ANOMALIES ) {
 			return null;
@@ -1803,7 +1915,11 @@ final class EcpayPaymentAttempt {
 		if ( isset( self::EXTERNAL_DELAYED_GATEWAYS[ $gateway_id ] ) ) {
 			return true;
 		}
-		if ( isset( self::KNOWN_NON_DELAYED_GATEWAYS[ $gateway_id ] ) ) {
+		$is_bank_transfer = class_exists( YSBankTransferMethodId::class )
+			&& method_exists( YSBankTransferMethodId::class, 'is_bank_transfer_id' )
+			? YSBankTransferMethodId::is_bank_transfer_id( $gateway_id )
+			: 'ys_ec_bank_transfer' === $gateway_id;
+		if ( $is_bank_transfer || isset( self::KNOWN_NON_DELAYED_GATEWAYS[ $gateway_id ] ) ) {
 			return false;
 		}
 		return null;
@@ -2007,20 +2123,7 @@ final class EcpayPaymentAttempt {
 	}
 
 	private static function legacy_order_amount( object $order ): int {
-		$value = $order->total ?? null;
-		if ( is_int( $value ) ) {
-			return $value > 0 ? $value : 0;
-		}
-		if ( is_float( $value ) ) {
-			return is_finite( $value ) && $value > 0 && floor( $value ) === $value ? (int) $value : 0;
-		}
-		if ( ! is_string( $value ) || 1 !== preg_match( '/^[0-9]+(?:\.0+)?$/D', $value ) ) {
-			return 0;
-		}
-		$numeric = (float) $value;
-		return is_finite( $numeric ) && $numeric > 0 && floor( $numeric ) === $numeric && $numeric <= PHP_INT_MAX
-			? (int) $numeric
-			: 0;
+		return EcpayAmount::from_core( $order->total ?? null ) ?? 0;
 	}
 
 	private static function fresh_gateway_row_matches( ?object $row, string $gateway_id ): bool {
@@ -2081,8 +2184,7 @@ final class EcpayPaymentAttempt {
 	}
 
 	private static function required_positive_amount_value( mixed $value ): bool {
-		return ( is_int( $value ) || ( is_string( $value ) && 1 === preg_match( '/^[1-9][0-9]*$/D', $value ) ) )
-			&& (int) $value > 0;
+		return null !== EcpayAmount::from_wire( $value );
 	}
 
 	private static function compatible_positive_amount( array $detail, string $key, int $value ): bool {
@@ -2090,8 +2192,6 @@ final class EcpayPaymentAttempt {
 	}
 
 	private static function amount_equals( mixed $stored, int $expected ): bool {
-		return $expected > 0
-			&& ( is_int( $stored ) || ( is_string( $stored ) && 1 === preg_match( '/^[1-9][0-9]*$/D', $stored ) ) )
-			&& (int) $stored === $expected;
+		return EcpayAmount::from_wire( $stored ) === $expected;
 	}
 }

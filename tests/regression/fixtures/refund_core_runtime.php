@@ -2,6 +2,7 @@
 /**
  * Offline WP/SQL model copied from Core 82c383c1
  * tests/regression/v25604_refund_finalization_behavior.php, namespace fixtures only.
+ * 退款鎖釋放（DELETE FROM wp_options）那段照核心現行 stub 同步了 FABLE-YS-396 的雙生述詞（RULINGS R-71）。
  * Production registry, handler, fences, CAS and outbox are autoloaded from --core.
  * No WordPress installation, database, provider HTTP or live state is used.
  */
@@ -352,7 +353,10 @@ namespace {
 			}
 			if ( str_contains( $sql, 'DELETE FROM wp_options' ) ) {
 				$name = (string) ( $this->bound[0] ?? '' );
-				$raw  = (string) ( $this->bound[1] ?? '' );
+				// FABLE-YS-396：fence 的字串述詞改成雙生形，每個字串參數推兩次（名、名、值、值）。
+				// 主控 1015 RULINGS R-71 第 2 點：照核心 tests/regression/v25604_refund_finalization_behavior.php 現行 stub 同步這一行。
+				// 核心 v3.0.0 起退款鎖由 YSCheckoutTransactionFence::delete() 放，舊式（2.69.14）照舊讀第 2 個參數。
+				$raw  = (string) ( $this->bound[ str_contains( $sql, 'CAST(`option_name` AS BINARY)' ) ? 2 : 1 ] ?? '' );
 				if ( ( $GLOBALS['ys_test_options'][ $name ] ?? null ) !== $raw ) {
 					return 0;
 				}
@@ -400,10 +404,22 @@ namespace YangSheep\Ecommerce\Utils {
 			self::$errors[] = $m;
 		}
 	}
+}
 
-	final class YSPriceHelper {
-		public static function round( float $v ): float {
-			return round( $v );
+namespace YangSheep\Ecommerce {
+	/** Keep Core bootstrap out of the pair while using its real price helper. */
+	final class YSEcommerce {
+		public static function get_instance(): self {
+			return new self();
+		}
+
+		public function get_setting( string $key, mixed $default = null ): mixed {
+			return match ( $key ) {
+				// Preserve the existing fixture's PHP round() mode.
+				'price_rounding' => 'round',
+				'currency'       => 'TWD',
+				default          => $default,
+			};
 		}
 	}
 }

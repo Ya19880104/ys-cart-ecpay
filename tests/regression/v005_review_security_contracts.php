@@ -30,7 +30,8 @@ $policy = v005_read($root . '/bin/release-policy.php');
 $release_source = v005_read($root . '/bin/release-source.php');
 
 v005_check(
-    false !== strpos($payment, '$this->verify_payment_payload( $params )')
+    false !== strpos($payment, '$verified = $this->verify_payment_payload( $params, $verified_identity, $failure )')
+    && false !== strpos($payment, '$order = $verified ? $this->find_order_by_merchant_trade_no(')
     && false !== strpos($payment, 'order_has_merchant_trade_no')
     && false !== strpos($payment, 'ecpay_merchant_trade_no'),
     'payment return/order lookup must require signed payload and exact stored merchant trade number'
@@ -76,8 +77,9 @@ v005_check(
 );
 
 v005_check(
-    false !== strpos($selector, "if ( ! empty( \$params['CheckMacValue'] ) )")
-    && false !== strpos($selector, "return CheckMacValue::verify( \$params, \$credentials['hash_key'], \$credentials['hash_iv'], 'md5' )")
+    false !== strpos($selector, "if ( '' !== ( \$params['CheckMacValue'] ?? '' )")
+    && false !== strpos($selector, "&& ! CheckMacValue::verify( \$params, \$credentials['hash_key'], \$credentials['hash_iv'], 'md5' )")
+    && false !== strpos($selector, '$failure = InboundVerification::INVALID;')
     && false !== strpos($selector, 'merchant_trade_no')
     && false !== strpos($selector, 'logistics_subtype'),
     'store callback must validate transient-bound identifiers and verify optional CheckMacValue when present'
@@ -87,7 +89,7 @@ v005_check(
     false !== strpos($selector, 'validate_map_owner')
     && false !== strpos($selector, 'get_current_user_id()')
     && false !== strpos($selector, "map_data['user_id']")
-    && false !== strpos($selector, 'Invalid map session owner.'),
+    && false !== strpos($selector, '目前登入的會員和開始選店時不同，這次沒有選到門市。'),
     'store callback must reject logged-in user mismatch for transient-bound map sessions'
 );
 

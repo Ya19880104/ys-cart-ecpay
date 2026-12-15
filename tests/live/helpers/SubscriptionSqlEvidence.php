@@ -513,7 +513,7 @@ final class SubscriptionSqlEvidence {
 			self::need($r===$expected,'product_response_invalid'); return;
 		}
 		if('P12b'===$case) { self::need($r===['store_claimed'=>false,'scope'=>'ACTUAL STORE CAS ONLY'],'product_response_invalid'); return; }
-		if('P11h'===$case) { self::need($r===['error'=>'訂閱物流認領缺少有效的交易圍籬，請重新選擇門市。','store'=>[]],'product_response_invalid'); return; }
+		if('P11h'===$case) { self::need($r===['error'=>'這次更換訂閱門市的資料沒有核對成功，門市沒有變更。請重新選擇門市。','store'=>[]],'product_response_invalid'); return; }
 		$code=match($case) { 'P3','P9'=>'profile_update_session_drift','P4','P5','P10'=>'profile_update_commit_indeterminate','P6'=>'profile_update_rollback_indeterminate','P7','P8'=>'claim_rejected','P11a'=>'subscription_not_found','P11c'=>'stale_generation','P11f'=>'shipping_method_not_operable','P11g'=>'shipping_provider_mismatch',default=>'store_selection_invalid' };
 		if(in_array($case,['P3','P4','P5','P6','P9','P10'],true)) {
 			$expected=['success'=>false,'code'=>$code,'message'=>'訂閱物流更新結果無法確認，請勿重複送出並聯絡客服。','status'=>503,'retryable'=>false,'requires_manual_reconciliation'=>true];

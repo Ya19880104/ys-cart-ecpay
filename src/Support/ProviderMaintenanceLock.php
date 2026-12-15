@@ -6,12 +6,12 @@ namespace YangSheep\YSCartEcpay\Support;
 defined( 'ABSPATH' ) || exit;
 
 /**
- * Provider 憑證互斥（v0.2.16 R14）——設定 commit（writer）與**所有讀憑證簽章／
+ * Provider 憑證互斥（v0.2.16）——設定 commit（writer）與**所有讀憑證簽章／
  * 驗章的操作**（readers）之間的真互斥，不是單次唯讀檢查。
  *
- * R13 版只有 writer 鎖＋出網側 is_held() 唯讀檢查：check → 設定 acquire/commit →
+ * 先前的做法只有 writer 鎖＋出網側 is_held() 唯讀檢查：check → 設定 acquire/commit →
  * HTTP 的窗口仍在；且 payment client、callbacks、地圖、門市、列印根本沒檢查。
- * R14 改為 reader lease：
+ * 現在改為 reader lease：
  *
  *   writer（設定 commit）：
  *     1. NX 取 writer row（逾期/corrupt 走條件式 CAS 接管——crash 的舊 writer
@@ -46,7 +46,7 @@ final class ProviderMaintenanceLock {
 	/** 秒。設定 commit 是幾個 DB 寫入，2 分鐘遠大於任何正常 request。 */
 	public const TTL = 120;
 
-	/** 秒。單一出網操作（HTTP timeout 20s）＋餘裕。 */
+	/** 秒。單一出網操作（HTTP timeout 30s）＋餘裕。 */
 	public const READER_TTL = 45;
 
 	// ── writer ──────────────────────────────────────────────────────
