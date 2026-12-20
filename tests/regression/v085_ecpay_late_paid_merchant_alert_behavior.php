@@ -3,7 +3,7 @@
  * v085：已結束訂單收到已驗證的付款：一筆款只留一則外掛備註，錢的紀錄（記號、記錄、備註）寫好就 ACK；
  * 店家信沒寄出（核心不認領、範本不存在、核心丟例外、舊核心）照樣 ACK＋後台中央提示。所有 I/O 皆替身。
  *
- * 整合 W5 A 件 7c35447 後，依終審 NOTIFY-FINAL 第 7 節（W5-CR-1～CR-6）改寫：EcpayLatePaidMerchantAlert 已刪；
+ * 晚到付款整合（7c35447）後，依終審 NOTIFY-FINAL 第 7 節（CR-1～CR-6）改寫：EcpayLatePaidMerchantAlert 已刪；
  * 站內付走 EcpgSettlement（記號；同一筆交易金額與記號不符＝已記＋CRITICAL＋ACK，O-K1），一般綠界的 K-04（綁得上、核心以
  * 已結束拒絕）與 O-04（延遲帳本收下的成功款）走 EcpayLatePaidNotify 的 record_refused_closed()／record_historical_paid()。
  * 「已結束訂單只有 1 則備註」改成「核心 1 則＋外掛補充 1 則，或外掛完整 1 則」（第 9 點），並加 CR-6 兩格：

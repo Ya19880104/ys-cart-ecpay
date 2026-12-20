@@ -358,7 +358,7 @@ namespace YangSheep\YSCartEcpay\Support {
 
 		public static function mutate(int $order_id, callable $callback, ?int $max_attempts = null, bool $ambient = true, array $columns = [], ?string $expected_status = null, array $compare_columns = [], array $expected_column_values = []): FakePersistedWrite
 		{
-			// 整合 W5（終審 NOTIFY-FINAL 第 7 節第 8 點）：延遲帳本收下的成功款由 EcpayLatePaidNotify 留記錄與訂單備註（訂單狀態釘 CAS、
+			// 晚到付款整合（終審 NOTIFY-FINAL 第 7 節第 8 點）：延遲帳本收下的成功款由 EcpayLatePaidNotify 留記錄與訂單備註（訂單狀態釘 CAS、
 			// 不寫訂單欄位）。這種寫入另走這一段：照狀態釘住、存回付款明細，記號檔記 late-record|；付款身分欄位不准改。
 			// 其他寫入照舊由下面的 detail-write| 觀察。
 			if (null !== $expected_status && in_array($GLOBALS['ys_ecpay_scenario'] ?? '', ['late-success', 'race-late'], true)) {
@@ -424,7 +424,7 @@ namespace {
 	require_once $root . '/src/Support/CheckMacValue.php';
 	require_once $root . '/src/Ecpg/EcpgOrderContext.php';
 	require_once $root . '/src/Support/InboundVerification.php';
-	// 整合 W5（終審 NOTIFY-FINAL 第 7 節第 7、8 點）：延遲帳本收下的成功款與 K-04 交 EcpayLatePaidNotify（判準與 EcpgSettlement 共用）。
+	// 晚到付款整合（終審 NOTIFY-FINAL 第 7 節第 7、8 點）：延遲帳本收下的成功款與 K-04 交 EcpayLatePaidNotify（判準與 EcpgSettlement 共用）。
 	require_once $root . '/src/Ecpg/EcpgSettlement.php';
 	require_once $root . '/src/Payment/EcpayLatePaidNotify.php';
 	require_once $root . '/src/Api/EcpayPaymentController.php';
@@ -663,7 +663,7 @@ namespace {
 		&& 0 === $payment_info_atm['exit'],
 		'ATM payment-info keeps the raw ECPay PaymentType (ATM_LAND) as ecpay_payment_type in the same pending-offline CAS'
 	);
-	// 整合 W5（終審 NOTIFY-FINAL 第 7 節第 8 點、O-04）：延遲帳本收下的成功款，訂單還在等另一次付款＝open_order 記錄＋一則訂單備註，
+	// 晚到付款整合（終審 NOTIFY-FINAL 第 7 節第 8 點、O-04）：延遲帳本收下的成功款，訂單還在等另一次付款＝open_order 記錄＋一則訂單備註，
 	// 寫好才 ACK；仍不碰目前付款的生命週期。
 	$assert(
 		'late-probe|late-record:{"kind":"open_order","notes":1}|' === $late_success['event']

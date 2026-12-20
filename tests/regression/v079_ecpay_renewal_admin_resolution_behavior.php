@@ -85,7 +85,7 @@ namespace {
 		$params='int $id,object $dto,string $gateway,string $period,string $operation,string $trade,mixed $amount,string $actor';
 		if('--capability-wrong-abi'!==$mode){$params.=match($mode){'--capability-wrong-name'=>',?YSRenewalReconciliationClaim $other_claim=null','--capability-wrong-type'=>',mixed $expected_claim=null','--capability-required-ninth'=>',?YSRenewalReconciliationClaim $expected_claim',default=>',?YSRenewalReconciliationClaim $expected_claim=null'};}
 		eval('namespace YangSheep\\Ecommerce\\Services\\Payment; final class YSSubscriptionRenewalPaymentCoordinator{'.$constant.'public static function reconcile_confirmed_success('.$params.'):array{return ["success"=>true];}}');
-		require_once dirname(__DIR__,2).'/src/Support/EcpayAmount.php'; // 整合 W5：本線金額解析走 EcpayAmount（解析線）。
+		require_once dirname(__DIR__,2).'/src/Support/EcpayAmount.php'; // 整合後：本線金額解析走 EcpayAmount（解析線）。
 		require_once dirname(__DIR__,2).'/src/Payment/EcpayPaymentAttempt.php';
 		require_once dirname(__DIR__,2).'/src/Payment/EcpayRenewalAdminResolution.php';
 		$name='\\YangSheep\\YSCartEcpay\\Payment\\EcpayRenewalAdminResolution';
@@ -110,7 +110,7 @@ namespace {
 		'/src/DTOs/YSPaymentDetailDTO.php', '/src/Services/Payment/YSPaymentReconcileResult.php', '/src/Services/Payment/YSPaymentReconcilerInterface.php' ] as $file ) { require_once $core . $file; }
 	if(is_file($core.'/src/Services/Payment/YSRenewalReconciliationClaim.php')){require_once$core.'/src/Services/Payment/YSRenewalReconciliationClaim.php';}
 	$addon = dirname( __DIR__, 2 );
-	require_once $addon . '/src/Support/EcpayAmount.php'; // 整合 W5：本線金額解析走 EcpayAmount（解析線）。
+	require_once $addon . '/src/Support/EcpayAmount.php'; // 整合後：本線金額解析走 EcpayAmount（解析線）。
 	require_once $addon . '/src/Payment/EcpayPaymentAttempt.php';
 	use YangSheep\Ecommerce\Database\YSDatabase;
 	use YangSheep\Ecommerce\DTOs\YSPaymentDetailDTO;

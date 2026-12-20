@@ -241,6 +241,8 @@ final class Plugin {
 		\YangSheep\YSCartEcpay\Cli\EcpayRefundAttemptCommand::register_core_sync();
 
 		add_action( 'init', [ $this, 'sync_print_route' ], 20 );
+		// 核心 3.0.6 在 init 20 整理訂單來源的回跳網域，這裡（plugins_loaded）先掛上；類別等核心真的套用時才載入。
+		add_filter( 'ys_ec_order_source_return_hosts', [ Support\OrderSourceReturnHosts::class, 'declare_hosts' ] );
 
 		add_filter( 'ys_ec_provider_manifests', [ $this, 'register_manifest' ], 10, 1 );
 		add_filter( 'ys_ec_repay_attempt_history_keys', [ EcpayPaymentAttempt::class, 'contribute_history_keys' ], 10, 4 );

@@ -106,21 +106,21 @@ $check('K01 unmapped disposition preserves all business shipping fields', $busin
 $runs[] = ['name' => 'K01-unmapped', 'children' => $children, 'before' => $state, 'final' => $after];
 
 foreach (['request-status', 'initial-label-status'] as $missing) {
-    $dir = $sandbox . '/W2-M05-missing-' . $missing; mkdir($dir); $state = $fresh();
+    $dir = $sandbox . '/M05-missing-' . $missing; mkdir($dir); $state = $fresh();
     if ('request-status' === $missing) { $state['request_unset'] = ['A' => ['LogisticsStatus', 'RtnCode']]; }
     else { unset($state['label']['status']); }
     $write($dir, $state); $children = [$request($dir, 'A')]; $after = $read($dir);
-    $check('W2-M05 missing ' . $missing . ' cannot receive an initial successful ACK', $protocol($children)
+    $check('M05 missing ' . $missing . ' cannot receive an initial successful ACK', $protocol($children)
         && 503 === ($after['responses']['A'] ?? null) && 0 === $after['effects']);
-    $runs[] = ['name' => 'W2-M05-missing-' . $missing, 'children' => $children, 'before' => $state, 'final' => $after];
+    $runs[] = ['name' => 'M05-missing-' . $missing, 'children' => $children, 'before' => $state, 'final' => $after];
 }
 
-$dir = $sandbox . '/W2-M07-existing-c2c-credentials'; mkdir($dir); $state = $fresh();
+$dir = $sandbox . '/M07-existing-c2c-credentials'; mkdir($dir); $state = $fresh();
 $state['label']['cvs_payment_no'] = 'KEEP-CVS'; $state['label']['validation_no'] = 'KEEP-VALIDATION'; $write($dir, $state);
 $children = [$request($dir, 'A')]; $after = $read($dir);
-$check('W2-M07 existing authoritative CVS and validation credentials survive different carried values', $clean($children)
+$check('M07 existing authoritative CVS and validation credentials survive different carried values', $clean($children)
     && 'KEEP-CVS' === $after['label']['cvs_payment_no'] && 'KEEP-VALIDATION' === $after['label']['validation_no']);
-$runs[] = ['name' => 'W2-M07-existing-c2c-credentials', 'children' => $children, 'before' => $state, 'final' => $after];
+$runs[] = ['name' => 'M07-existing-c2c-credentials', 'children' => $children, 'before' => $state, 'final' => $after];
 
 foreach (['tracking_number', 'provider'] as $field) {
     $dir = $sandbox . '/K03-case-ci-' . $field; mkdir($dir); $state = $fresh();

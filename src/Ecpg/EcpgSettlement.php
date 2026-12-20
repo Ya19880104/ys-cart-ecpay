@@ -14,9 +14,11 @@ use YangSheep\Ecommerce\Services\Order\YSOrderRefundEligibility;
 use YangSheep\Ecommerce\Services\Payment\YSPaymentDetailStore;
 use YangSheep\Ecommerce\Services\Payment\YSPaymentEffects;
 use YangSheep\Ecommerce\Services\Payment\YSPaymentLifecycleService;
+use YangSheep\Ecommerce\Services\Payment\YSPaymentMerchantTradeNo;
 use YangSheep\Ecommerce\Services\Payment\YSPaymentSettlementPolicy;
 use YangSheep\Ecommerce\Utils\YSLogger;
 use YangSheep\YSCartEcpay\Payment\EcpayPaymentAttempt;
+use YangSheep\YSCartEcpay\Payment\EcpayPaymentOrderLookup;
 use YangSheep\YSCartEcpay\Support\EcpayAmount;
 use YangSheep\YSCartEcpay\Support\OrderPaymentDetail;
 use YangSheep\YSCartEcpay\Support\Settings;
@@ -127,6 +129,7 @@ final class EcpgSettlement {
 	/**
 	 * 查單核實、但沒有安全入口套用到這張訂單的付款（已歸檔付款嘗試的付款、訂單已由另一筆付清的重複付款…）：已在付款明細
 	 * 留記錄、在訂單加備註（同一次訂單狀態 CAS）。訂單狀態不變、不存卡、不自動退款；ReturnURL ACK。
+	 * 例外：已歸檔付款嘗試交核心入帳、核心以 rejected 拒絕（沒有 credit_result）時也回這個狀態，但不寫記錄（見 credit_superseded()）。
 	 */
 	public const STATUS_RECORDED         = 'recorded';
 
@@ -245,6 +248,9 @@ final class EcpgSettlement {
 	 * MySQL 與 MariaDB 上都永遠為假且不報錯（Core 2.62.2 的教訓）。
 	 */
 	public static function find_order_by_merchant_trade_no( string $merchant_trade_no ): ?object {
+		if ( is_callable( [ YSPaymentMerchantTradeNo::class, 'index_issued_reference' ] ) ) {
+			return EcpayPaymentOrderLookup::find( $merchant_trade_no );
+		}
 		$merchant_trade_no = trim( $merchant_trade_no );
 		if ( '' === $merchant_trade_no || 1 !== preg_match( '/^[A-Za-z0-9]{1,20}$/', $merchant_trade_no ) ) {
 			return null;
@@ -510,7 +516,7 @@ final class EcpgSettlement {
 			}
 			// 這一筆已經留過「沒有套用到訂單」的記錄（例如重複付款）＝重送，不再查單、不再寫。
 			// 記的是 same_payment（查單證明就是訂單記的那一筆）時回 already_paid。
-			$replay = $provider_verified ? self::late_paid_replay( $detail_now, $callback_trade_no ) : null;
+			$replay = $provider_verified ? self::late_paid_replay( $order_id, $detail_now, $callback_trade_no ) : null;
 			if ( null !== $replay ) {
 				return $replay;
 			}
@@ -621,6 +627,8 @@ final class EcpgSettlement {
 			if ( '' === trim( (string) ( $transition['receipt_id'] ?? '' ) ) ) {
 				$transition['receipt_id'] = $receipt;
 			}
+			// 訂單已由這一筆付清：恢復後還沒寄的店家信交核心補寄（resend_restore_notice()）。
+			self::resend_restore_notice( $order_id );
 		}
 
 		return self::outcome( $status, '', self::vault_card( $order, $data, $source, $transition ) );
@@ -964,7 +972,7 @@ final class EcpgSettlement {
 	 * 回報已付款的結果這次沒有記到這一筆付款（屬於已歸檔的付款嘗試、綁不上、stale、沒帶 TradeNo、與查單不符）。
 	 *
 	 * 只有 attempt_stale（claim 綁得上、核心 CAS 判 stale）會做同一筆證明：那是另一條路可能剛把同一筆付款記好的唯一情況；
-	 * 證明成立才回 already_paid。其他原因（已歸檔、綁不上、沒帶 TradeNo、與查單不符）這份結果本來就不屬於目前付款嘗試，
+	 * 證明成立才回 already_paid（恢復後還沒寄的店家信交核心補寄，見 resend_restore_notice()）。其他原因（已歸檔、綁不上、沒帶 TradeNo、與查單不符）這份結果本來就不屬於目前付款嘗試，
 	 * 不做證明、一律 unapplied。這條路沒有綁上目前付款嘗試，不從這份 payload
 	 * 存卡：payload 帶 BindCardID（而且有會員）時，收據上的存卡已完成才算 done，否則回 failed，ReturnURL 不 ACK，等重送
 	 * 走正常路徑存卡（BindCardID 只在這份 payload 裡）。
@@ -992,6 +1000,7 @@ final class EcpgSettlement {
 				] );
 			}
 		}
+		self::resend_restore_notice( $order_id );
 
 		return self::outcome( self::STATUS_ALREADY_PAID, '', $vault );
 	}
@@ -1149,9 +1158,12 @@ final class EcpgSettlement {
 	 * 核心刻意不通知的原付款重送（core_skips_original_payment_replay()）是預期的重送，店家不用做事：
 	 * log 記 info（無需處理），不記 CRITICAL；其他情況照舊 CRITICAL 與人工處理字樣。回給呼叫端的結果也一樣（paid_after_close_outcome()）。
 	 *
+	 * $blocked＝核心入帳以金額或幣別不符拒絕（credit_superseded()）：核心的備註與店家信走它的 blocked 紀錄，核心是否已寫備註、
+	 * 已認領店家信改看那一份（core_noted_blocked_payment()、core_claimed_blocked_payment()）。
+	 *
 	 * @return array{status:string,message:string,vault:string,retryable:bool,original_replay?:true}
 	 */
-	private static function record_paid_after_close( object $order, string $status, string $merchant_trade_no, string $trade_no, int $amount, string $source, string $paid_by = '' ): array {
+	private static function record_paid_after_close( object $order, string $status, string $merchant_trade_no, string $trade_no, int $amount, string $source, string $paid_by = '', bool $blocked = false ): array {
 		$order_id        = (int) ( $order->id ?? 0 );
 		$amount_conflict = false;
 		// 店家信沒寄出的原因（null＝這一次沒有寫下記號，或核心已認領、刻意不通知）；$reason_cache 讓 CAS 重跑不再查範本。
@@ -1162,10 +1174,12 @@ final class EcpgSettlement {
 		$original_replay = self::core_skips_original_payment_replay( $order, $trade_no, false );
 		$write           = OrderPaymentDetail::mutate(
 			$order_id,
-			static function ( array $detail ) use ( $merchant_trade_no, $trade_no, $amount, $source, $paid_by, $original_replay, &$amount_conflict, &$mail_reason, &$reason_cache ): ?array {
+			static function ( array $detail ) use ( $merchant_trade_no, $trade_no, $amount, $source, $paid_by, $original_replay, $blocked, &$amount_conflict, &$mail_reason, &$reason_cache ): ?array {
 				$amount_conflict = false;
 				$mail_reason     = null;
-				$core_claimed    = self::core_claimed_paid_after_close( $detail, $trade_no );
+				$core_claimed    = $blocked
+					? self::core_claimed_blocked_payment( $detail, $trade_no )
+					: self::core_claimed_paid_after_close( $detail, $trade_no );
 				if ( self::paid_after_close_recorded( $detail, $trade_no ) ) {
 					// 同一筆交易金額不同也算已記，不改寫記號；寫入後記 CRITICAL。
 					$amount_conflict = self::paid_after_close_amount_conflict( $detail, $trade_no, $amount );
@@ -1182,7 +1196,10 @@ final class EcpgSettlement {
 					'detected_at' => time(),
 				];
 				$detail[ self::PAID_AFTER_CLOSE_KEY ] = $ledger;
-				$note = self::closed_payment_note( $merchant_trade_no, $trade_no, $amount, $paid_by, self::core_noted_paid_after_close( $detail, $trade_no ), $original_replay, self::VERIFIED_BY_QUERY );
+				$core_noted = $blocked
+					? self::core_noted_blocked_payment( $detail, $trade_no )
+					: self::core_noted_paid_after_close( $detail, $trade_no );
+				$note = self::closed_payment_note( $merchant_trade_no, $trade_no, $amount, $paid_by, $core_noted, $original_replay, self::VERIFIED_BY_QUERY );
 				if ( ! $core_claimed && ! $original_replay ) {
 					// 核心沒有為這一筆認領店家信＝店家信沒寄出：說明接在同一則外掛備註後面（不另做後台提示）。
 					$reason_cache ??= self::mail_not_sent_reason();
@@ -1463,6 +1480,31 @@ final class EcpgSettlement {
 	}
 
 	/**
+	 * 核心 3.0.6 已被取代的付款嘗試入帳以金額或幣別不符拒絕時，核心留的是 blocked 紀錄（YSPaymentSettlementPolicy::notify_blocked_payment()）：
+	 * 付款事實與備註在 _ys_payment_settlement.blocked_payment[sha256('blocked|'.交易編號)]，店家信認領在 notices.blocked_payment[同鍵]
+	 * （只有已結束的訂單寄信）。這支看認領：在＝核心已認領店家信。鍵與結構是核心的內部格式（同 core_claimed_paid_after_close()）。
+	 *
+	 * @param array<string,mixed> $detail
+	 */
+	public static function core_claimed_blocked_payment( array $detail, string $trade_no ): bool {
+		$notices = self::core_settlement_state( $detail )['notices']['blocked_payment'] ?? null;
+		return '' !== $trade_no && is_array( $notices ) && isset( $notices[ self::core_blocked_payment_key( $trade_no ) ] );
+	}
+
+	/**
+	 * 核心是否已為這一筆留過 blocked 紀錄的備註（付款事實與備註同一次寫入；認領在也算）。見 core_claimed_blocked_payment()。
+	 *
+	 * @param array<string,mixed> $detail
+	 */
+	public static function core_noted_blocked_payment( array $detail, string $trade_no ): bool {
+		if ( self::core_claimed_blocked_payment( $detail, $trade_no ) ) {
+			return true;
+		}
+		$facts = self::core_settlement_state( $detail )['blocked_payment'] ?? null;
+		return '' !== $trade_no && is_array( $facts ) && isset( $facts[ self::core_blocked_payment_key( $trade_no ) ] );
+	}
+
+	/**
 	 * 店家信沒寄出的原因：template_missing（「訂單結束後收到款項」範本不存在）或 not_notified（核心沒有通知：舊核心、核心丟例外、
 	 * 核心其他放棄的理由或寫不進去；查範本丟例外也算這個）。一般綠界通知與站內付在寫外掛備註前呼叫。
 	 */
@@ -1521,6 +1563,11 @@ final class EcpgSettlement {
 		return hash( 'sha256', 'payment|' . $trade_no );
 	}
 
+	/** 核心 blocked 紀錄（金額或幣別不符、先前付款嘗試）與通知認領的鍵。 */
+	private static function core_blocked_payment_key( string $trade_no ): string {
+		return hash( 'sha256', 'blocked|' . $trade_no );
+	}
+
 	/** 備註裡的付款事實：綠界訂單編號、交易編號、金額。 */
 	private static function note_facts( string $merchant_trade_no, string $trade_no, int $amount ): string {
 		return sprintf( '（綠界訂單編號 %s，交易編號 %s，金額 %d）', substr( $merchant_trade_no, 0, 40 ), substr( $trade_no, 0, 40 ), $amount );
@@ -1551,7 +1598,7 @@ final class EcpgSettlement {
 		if ( '' === $trade_no ) {
 			return self::unapplied_outcome( $order_id, $data, '', $source, 'trade_no_missing' );
 		}
-		$replay = self::late_paid_replay( $detail_now, $trade_no );
+		$replay = self::late_paid_replay( $order_id, $detail_now, $trade_no );
 		if ( null !== $replay ) {
 			return $replay;
 		}
@@ -1574,6 +1621,13 @@ final class EcpgSettlement {
 				? self::unapplied_outcome( $order_id, $data, $trade_no, $source, 'provider_query_mismatch' )
 				: self::unverified_outcome( $verdict['state'] );
 		}
+		// 已歸檔付款嘗試的付款、訂單已結束或還在等付款：查單核實後先交核心入帳；核心沒有入口或判 stale、不支援才照下面原本的處理。
+		if ( 'archived_attempt' === $attempt && ( $closed || isset( self::FAILURE_FROM_STATES[ $status ] ) ) ) {
+			$credited = self::credit_superseded( $order, $status, $detail_now, $data, $merchant_trade_no, $identity, $trade_no, $source, $verdict['amount'] );
+			if ( null !== $credited ) {
+				return $credited;
+			}
+		}
 		if ( $closed ) {
 			self::notify_core_paid_after_close( $order_id, $merchant_trade_no, $trade_no, $verdict['amount'] );
 			return self::record_paid_after_close( $order, $status, $merchant_trade_no, $trade_no, $verdict['amount'], $source, self::closed_paid_by( $order, $status, $trade_no, false ) );
@@ -1584,6 +1638,125 @@ final class EcpgSettlement {
 			$data,
 			$source
 		);
+	}
+
+	/**
+	 * 已歸檔付款嘗試的付款（查單核實）、訂單已結束或還在等付款：交核心入帳（核心 3.0.6 credit_superseded_payment()；做法同
+	 * EcpayLatePaidNotify 的同名私有方法）。回 null＝沒有交核心，或核心不收，呼叫端照原本的處理。外掛自己不改訂單狀態。
+	 *
+	 * 不交（回 null）：核心沒有這支、付款嘗試歷史證明不了這一次（EcpayPaymentAttempt::superseded_credit_claim()）、那一次不是站內付。
+	 * 核心的結果（credit_result）：
+	 *   - credited：已入帳，回 paid，照一般成功路徑以核心的收據存卡（vault_card()）。
+	 *   - already_paid：核心讀到訂單已付款。重讀訂單，已付款或履約中＝照已付款訂單留記錄（paid_order_kind()；訂單列就是這一筆時在
+	 *     寫入的 CAS 裡做同一筆證明）；不是＝persist_failed（可重送）。
+	 *   - duplicate：已結束的訂單先前已收過款，核心不恢復、已通知店家：留記號（不再交核心的已結束訂單收款通知），釘核心回報的狀態。
+	 *   - amount_mismatch／currency_mismatch：核心不入帳、已留備註（已結束的另寄店家信）。已結束＝留記號（核心備註與通知認領看核心的
+	 *     blocked 紀錄）；還在等付款＝留 open_order 記錄；其他狀態＝照原本的處理。
+	 *   - stale、unsupported 與其他有 credit_result 的拒絕：回 null。
+	 *   - 沒有 credit_result、outcome 是 idempotent（核心判定同一作業已處理過，例如已付款後取消、不退款的訂單收到原付款的重送，
+	 *     closed_receipt_replay）：回 null，照原本的處理（已結束訂單交核心的已結束訂單收款通知並留記號，paid_after_close）。
+	 *   - 沒有 credit_result、outcome 是 rejected（例如訂單不存在；重送結果也一樣）：不寫，記 warning，回 recorded（ReturnURL ACK；
+	 *     不回 already_paid，結果頁照「確認中」）。
+	 *   - 其他沒有 credit_result（lost、error、可重試）或丟例外：persist_failed（可重送）。
+	 *
+	 * @param array<string,mixed>                          $detail_now
+	 * @param array<string,mixed>                          $data
+	 * @param array{merchant_id:string,environment:string} $identity
+	 * @return array{status:string,message:string,vault:string,retryable:bool,original_replay?:true}|null
+	 */
+	private static function credit_superseded( object $order, string $status, array $detail_now, array $data, string $merchant_trade_no, array $identity, string $trade_no, string $source, int $amount ): ?array {
+		if ( ! class_exists( YSPaymentLifecycleService::class )
+			|| ! method_exists( YSPaymentLifecycleService::class, 'credit_superseded_payment' ) ) {
+			return null;
+		}
+		$claim = EcpayPaymentAttempt::superseded_credit_claim( $order, $detail_now, $merchant_trade_no, $amount, $identity['merchant_id'], $identity['environment'] );
+		if ( null === $claim || EcpgOrderContext::GATEWAY_ID !== $claim['gateway_id'] ) {
+			return null;
+		}
+		$order_id   = (int) ( $order->id ?? 0 );
+		$order_info = is_array( $data['OrderInfo'] ?? null ) ? $data['OrderInfo'] : [];
+		$card_info  = is_array( $data['CardInfo'] ?? null ) ? $data['CardInfo'] : [];
+		// 證據欄位與一般成功路徑相同（apply()）。
+		$evidence = [
+			'ecpay_payment_type' => sanitize_text_field( (string) ( $order_info['PaymentType'] ?? 'Credit' ) ),
+			'ecpay_ecpg_source'  => $source,
+		];
+		foreach ( [ 'Gwsr' => 'gwsr', 'Eci' => 'ecpay_eci', 'Stage' => 'ecpay_stage', 'Stast' => 'ecpay_stast', 'Staed' => 'ecpay_staed', 'AuthCode' => 'ecpay_auth_code' ] as $from_key => $to ) {
+			if ( array_key_exists( $from_key, $card_info ) && is_scalar( $card_info[ $from_key ] ) ) {
+				$evidence[ $to ] = sanitize_text_field( (string) $card_info[ $from_key ] );
+			}
+		}
+		$context = [ 'order_id' => $order_id, 'source' => $source, 'status' => $status ];
+		try {
+			$transition = YSPaymentLifecycleService::credit_superseded_payment(
+				$order_id,
+				self::detail_dto( $data, $merchant_trade_no, $trade_no ),
+				'webhook_' . $source . '_superseded',
+				EcpayPaymentAttempt::superseded_credit_guard( $claim ),
+				EcpayPaymentAttempt::superseded_credit_spec( $claim, $evidence )
+			);
+		} catch ( \Throwable $error ) {
+			unset( $error );
+			YSLogger::error( 'ecpay', 'CRITICAL: ECPG 已歸檔付款嘗試的付款交核心入帳時出錯，要求重送', $context );
+			return self::outcome( self::STATUS_PERSIST_FAILED, '付款紀錄寫入失敗。', self::VAULT_SKIPPED, true );
+		}
+		$transition = is_array( $transition ) ? $transition : [];
+		$credit     = is_string( $transition['credit_result'] ?? null ) ? $transition['credit_result'] : '';
+		$from       = is_string( $transition['from'] ?? null ) && '' !== $transition['from'] ? $transition['from'] : $status;
+		if ( 'credited' === $credit ) {
+			YSLogger::info( 'ecpay', 'ECPG 已歸檔付款嘗試的付款已查單核實，已交核心入帳成已付款，流程繼續', $context + [ 'from' => $from ] );
+			return self::outcome( self::STATUS_PAID, '', self::vault_card( $order, $data, $source, $transition ) );
+		}
+		if ( 'already_paid' === $credit ) {
+			YSOrder::forget( $order_id );
+			$fresh        = YSOrder::find( $order_id );
+			$fresh_status = is_object( $fresh ) ? (string) ( $fresh->status ?? '' ) : '';
+			if ( ! is_object( $fresh ) || ! isset( self::PAID_FULFILLMENT_STATES[ $fresh_status ] ) ) {
+				YSLogger::error( 'ecpay', 'CRITICAL: 核心回報 ECPG 訂單已付款，但重讀訂單不是已付款，要求重送', $context + [ 'fresh_status' => $fresh_status ] );
+				return self::outcome( self::STATUS_PERSIST_FAILED, '付款紀錄寫入失敗。', self::VAULT_SKIPPED, true );
+			}
+			return self::warn_card_not_vaulted(
+				self::record_late_payment( $order_id, $fresh_status, $merchant_trade_no, $trade_no, $amount, $source, 'archived_attempt', self::paid_order_kind( $fresh, $order_id, $trade_no ) ),
+				$order,
+				$data,
+				$source
+			);
+		}
+		if ( 'duplicate' === $credit ) {
+			// 核心已通知店家（關單前已收過款）：只留記號與外掛備註，不再交核心的已結束訂單收款通知。
+			return self::record_paid_after_close( $order, $from, $merchant_trade_no, $trade_no, $amount, $source, self::closed_paid_by( $order, $from, $trade_no, false ) );
+		}
+		if ( 'amount_mismatch' === $credit || 'currency_mismatch' === $credit ) {
+			if ( isset( self::closed_unpaid_states()[ $from ] ) ) {
+				return self::record_paid_after_close( $order, $from, $merchant_trade_no, $trade_no, $amount, $source, self::closed_paid_by( $order, $from, $trade_no, false ), true );
+			}
+			if ( isset( self::FAILURE_FROM_STATES[ $from ] ) ) {
+				return self::record_late_payment( $order_id, $from, $merchant_trade_no, $trade_no, $amount, $source, 'archived_attempt', self::KIND_OPEN_ORDER );
+			}
+			return null;
+		}
+		if ( '' !== $credit ) {
+			return null;
+		}
+		$outcome = is_string( $transition['outcome'] ?? null ) ? $transition['outcome'] : '';
+		if ( 'idempotent' === $outcome ) {
+			// 核心判定同一作業已處理過（例如已付款後取消、不退款的訂單收到原付款的重送，closed_receipt_replay），沒有寫入：
+			// 交回原本的處理（已結束訂單交核心的已結束訂單收款通知並留記號，寫好就 ACK，之後的重送走記號的重送）。
+			return null;
+		}
+		if ( 'rejected' === $outcome ) {
+			// 核心以其他原因拒絕（例如訂單不存在），沒有寫入；重送結果也一樣，不寫、回 ReturnURL 可 ACK 的 recorded，留 warning 給店家核對。
+			// 不回 already_paid：訂單沒有由這一筆付清，結果頁不能帶顧客去完成頁。
+			YSLogger::warning( 'ecpay', 'ECPG 已歸檔付款嘗試的付款交核心入帳被拒絕，沒有入帳；已回覆綠界收到，請到綠界後台核對這筆款項', $context + [
+				'from'    => $from,
+				'outcome' => $outcome,
+			] );
+			return self::outcome( self::STATUS_RECORDED, '綠界已收款，但這筆付款沒有收進這張訂單，也沒有留記錄。請到綠界後台核對這筆款項。' );
+		}
+		YSLogger::error( 'ecpay', 'CRITICAL: ECPG 已歸檔付款嘗試的付款交核心入帳沒有結果，要求重送', $context + [
+			'outcome' => $outcome,
+		] );
+		return self::outcome( self::STATUS_PERSIST_FAILED, '付款紀錄寫入失敗。', self::VAULT_SKIPPED, true );
 	}
 
 	/**
@@ -1693,7 +1866,8 @@ final class EcpgSettlement {
 	/**
 	 * 在付款明細的 ecpay_ecpg_late_paid 留一筆記錄，並在同一次寫入加一則訂單備註（核心 YSPaymentSettlementPolicy::with_note()，
 	 * 核心「已結束訂單收到付款」寫訂單備註用的那一支；訂單頁的時間軸會顯示 payment_detail.notes）。用訂單狀態釘 CAS。
-	 * 沒落盤＝persist_failed（不 ACK）；新增記錄後通知核心處理店家信。需核對的付款同時留訂單備註，退款在綠界後台處理。
+	 * 沒落盤＝persist_failed（不 ACK）；落盤、而且這一筆在記錄裡（這一次新增，或並行的同一筆已記好）就通知核心處理店家信
+	 * （核心以通知認領去重）。需核對的付款同時留訂單備註，退款在綠界後台處理。
 	 *
 	 * $kind＝null：訂單已付款或履約中、訂單列記的就是這一筆，查單已核實這一筆已付款。在同一次 CAS 裡看
 	 * 最新的付款明細（same_payment_proven()）：證明成立＝same_payment，只留記錄、不加訂單備註、不記 CRITICAL，回 already_paid
@@ -1705,10 +1879,12 @@ final class EcpgSettlement {
 	private static function record_late_payment( int $order_id, string $status, string $merchant_trade_no, string $trade_no, int $amount, string $source, string $attempt, ?string $kind ): array {
 		$written     = '';
 		$detected_at = time();
+		$present     = false;
 		$write       = OrderPaymentDetail::mutate(
 			$order_id,
-			static function ( array $detail ) use ( $merchant_trade_no, $trade_no, $amount, $source, $attempt, $kind, $detected_at, &$written ): ?array {
-				$seen = self::late_paid_entry_kind( $detail, $trade_no );
+			static function ( array $detail ) use ( $merchant_trade_no, $trade_no, $amount, $source, $attempt, $kind, $detected_at, &$written, &$present ): ?array {
+				$seen    = self::late_paid_entry_kind( $detail, $trade_no );
+				$present = null !== $seen;
 				if ( null !== $seen ) {
 					$written = $seen; // 並行的同一筆已經記好：不再加一筆、不再加備註，照它記的結果回。
 					return $detail;
@@ -1729,6 +1905,7 @@ final class EcpgSettlement {
 				];
 				$detail[ self::LATE_PAID_KEY ] = $ledger;
 				$written = $entry_kind;
+				$present = true;
 				return self::KIND_SAME_PAYMENT === $entry_kind
 					? $detail
 					: self::with_order_note( $detail, self::late_paid_note( $entry_kind, $merchant_trade_no, $trade_no, $amount ) );
@@ -1748,8 +1925,8 @@ final class EcpgSettlement {
 			return self::outcome( self::STATUS_PERSIST_FAILED, '付款紀錄寫入失敗。', self::VAULT_SKIPPED, true );
 		}
 
-		if ( 'updated' === $write->get_outcome() && function_exists( 'do_action' ) ) {
-			do_action( 'ys_ec_payment_late_success_recorded', $order_id );
+		if ( $present ) {
+			self::announce_late_success( $order_id );
 		}
 
 		if ( self::KIND_SAME_PAYMENT === $written ) {
@@ -1759,6 +1936,7 @@ final class EcpgSettlement {
 				'status'   => $status,
 				'attempt'  => $attempt,
 			] );
+			self::resend_restore_notice( $order_id );
 			return self::outcome( self::STATUS_ALREADY_PAID, '' );
 		}
 		$kind = $written;
@@ -1854,16 +2032,54 @@ final class EcpgSettlement {
 
 	/**
 	 * 這一筆已經記過＝重送，不再查單、不再寫：記的是 same_payment（查單證明就是訂單記的那一筆）回 already_paid，
-	 * 其他回 recorded。沒有記錄回 null。
+	 * 其他回 recorded。沒有記錄回 null。記錄在＝再發一次晚到付款事件：紀錄落盤了、店家信當時沒寄成時，下一次重送會補寄；
+	 * 核心以通知認領去重（same_payment 不寄）。
 	 *
 	 * @return array{status:string,message:string,vault:string,retryable:bool}|null
 	 */
-	private static function late_paid_replay( array $detail, string $trade_no ): ?array {
+	private static function late_paid_replay( int $order_id, array $detail, string $trade_no ): ?array {
 		$kind = self::late_paid_entry_kind( $detail, $trade_no );
 		if ( null === $kind ) {
 			return null;
 		}
-		return self::KIND_SAME_PAYMENT === $kind ? self::outcome( self::STATUS_ALREADY_PAID, '' ) : self::recorded_outcome();
+		self::announce_late_success( $order_id );
+		if ( self::KIND_SAME_PAYMENT !== $kind ) {
+			return self::recorded_outcome();
+		}
+		self::resend_restore_notice( $order_id, $detail );
+		return self::outcome( self::STATUS_ALREADY_PAID, '' );
+	}
+
+	/**
+	 * 訂單已由這一筆付清（回 already_paid）時：核心把關單的訂單恢復成已付款（或入帳）之後、寄店家信之前程式中斷，
+	 * 恢復標記還留著沒認領的店家信；這裡交核心補寄（YSPaymentSettlementPolicy::notify_paid_restored()，核心認領去重，
+	 * 已寄過的不會重寄）。做法同一般綠界通知的 EcpayLatePaidNotify::paid_replay()。外掛不改訂單。
+	 * 核心沒有這兩支時不做；補寄失敗只記 warning，照樣回 already_paid（ACK），之後由核心排程續作補寄。
+	 *
+	 * @param array<string,mixed>|null $detail 已讀到的付款明細；null＝在這裡讀
+	 */
+	private static function resend_restore_notice( int $order_id, ?array $detail = null ): void {
+		if ( ! method_exists( YSPaymentSettlementPolicy::class, 'has_pending_restore_notice' )
+			|| ! method_exists( YSPaymentSettlementPolicy::class, 'notify_paid_restored' ) ) {
+			return;
+		}
+		try {
+			if ( YSPaymentSettlementPolicy::has_pending_restore_notice( $detail ?? OrderPaymentDetail::read( $order_id ) ) ) {
+				YSPaymentSettlementPolicy::notify_paid_restored( $order_id );
+			}
+		} catch ( \Throwable $error ) {
+			YSLogger::warning( 'ecpay', 'ECPG 已付款訂單收到同一筆付款，交核心補寄恢復通知失敗；這次照樣回覆綠界收到，由 YS CART 排程續作時補寄', [
+				'order_id' => $order_id,
+				'error'    => substr( $error->getMessage(), 0, 200 ),
+			] );
+		}
+	}
+
+	/** 通知核心這張訂單有記下的晚到付款（YSPaymentLateSuccess::RECORDED_ACTION），由核心寄店家信。 */
+	private static function announce_late_success( int $order_id ): void {
+		if ( function_exists( 'do_action' ) ) {
+			do_action( 'ys_ec_payment_late_success_recorded', $order_id );
+		}
 	}
 
 	/**

@@ -7,12 +7,15 @@ defined( 'ABSPATH' ) || exit;
 
 use YangSheep\Ecommerce\Gateways\YSGatewayInterface;
 use YangSheep\Ecommerce\Models\YSOrder;
+use YangSheep\Ecommerce\Services\Payment\YSPaymentMerchantTradeNo;
 use YangSheep\Ecommerce\Utils\YSLogger;
 use YangSheep\YSCartEcpay\Plugin;
 use YangSheep\YSCartEcpay\Support\OrderPaymentDetail;
 use YangSheep\YSCartEcpay\Support\Settings;
 
 abstract class EcpayGatewayBase implements YSGatewayInterface {
+	private bool $merchant_trade_no_fallback = false;
+
 	/**
 	 * 這個方式在型錄裡的 descriptor。
 	 *
@@ -141,18 +144,8 @@ abstract class EcpayGatewayBase implements YSGatewayInterface {
 			];
 		}
 
-		// 🔴 v0.3.0：交易識別由核心的**穩定 operation key** 導出。
-		//
-		// 舊版是 `'YS' . $order_id . 'T' . time()`：同一次付款嘗試每呼叫一次就得到
-		// 一個新的 MerchantTradeNo。只要 `process_payment()` 被重新進入——續作、
-		// 接管、未來新增的任何路徑——綠界那邊就會多出一筆**新交易**，而顧客手上
-		// 那張舊表單仍然付得成；我們的 `mer_trade_no` 已經指向另一筆，那筆錢因此
-		// 無人認領。
-		//
-		// 現在它是 order_id／attempt 世代／attempt nonce 的函數：同一次嘗試無論被
-		// 驅動幾次都導出同一個編號，「續作同一筆交易」因此是結構上的保證，而不是
-		// 「只要沒有人再呼叫一次」的約定。
-		$merchant_trade_no = $this->make_merchant_trade_no( $order_id, $payment_detail_before );
+		// 同一次付款重用已記錄的編號。新編號必須先落盤，才能交出付款表單。
+		$merchant_trade_no = $this->make_merchant_trade_no( $order_id, $payment_detail_before, (string) ( $order->order_number ?? '' ) );
 		if ( '' === $merchant_trade_no ) {
 			YSLogger::error( 'ecpay', 'CRITICAL: 無法導出穩定的交易識別，拒絕簽發付款表單', [
 				'order_id' => $order_id,
@@ -291,6 +284,10 @@ abstract class EcpayGatewayBase implements YSGatewayInterface {
 			];
 		}
 
+		if ( $this->merchant_trade_no_fallback ) {
+			YSPaymentMerchantTradeNo::record_fallback( $order_id, 'ecpay' );
+		}
+
 		return null;
 	}
 
@@ -318,23 +315,10 @@ abstract class EcpayGatewayBase implements YSGatewayInterface {
 	}
 
 	/**
-	 * 由核心的穩定 operation key 導出 MerchantTradeNo（v0.3.0）
-	 *
-	 * 綠界的 MerchantTradeNo 上限 20 個英數字元，而且對同一個商店必須永久唯一。
-	 * 兩個需求同時成立的方式是：**決定性地**從「這一次付款嘗試」導出。
-	 *
-	 * 唯一性來自 operation key（含 order_id、attempt 世代與 nonce）；`YS` 前綴
-	 * 之後接它的雜湊，湊滿 20 字元。
-	 *
-	 * 🔴 沒有 dispatch context 時回**空字串**，呼叫端據此中止。舊版在這裡退回
-	 * `time()`——那正是要移除的行為：時間會變，於是「同一次嘗試」每被驅動一次
-	 * 就在綠界那邊多出一筆交易。核心自 2.57.0 起在建單與重付兩條路徑都提供
-	 * context（版本 gate 保證核心不會更舊），因此空字串代表流程沒有正確開始，
-	 * 不是可以拿預設值頂替的情況。
-	 *
-	 * @param array<string,mixed> $payment_detail 建單前讀到的 payment_detail
+	 * 沿用已綁定的交易編號，否則預留這次送給綠界的編號。
 	 */
-	protected function make_merchant_trade_no( int $order_id, array $payment_detail = [] ): string {
+	protected function make_merchant_trade_no( int $order_id, array $payment_detail = [], string $order_number = '' ): string {
+		$this->merchant_trade_no_fallback = false;
 		$dispatch = '\YangSheep\Ecommerce\Services\Payment\YSPaymentDispatch';
 
 		if ( ! class_exists( $dispatch ) || ! method_exists( $dispatch, 'current_operation_key' ) ) {
@@ -346,16 +330,19 @@ abstract class EcpayGatewayBase implements YSGatewayInterface {
 			return '';
 		}
 
-		$expected = 'YS' . strtoupper( substr( hash( 'sha256', $key ), 0, 18 ) );
+		$legacy = 'YS' . strtoupper( substr( hash( 'sha256', $key ), 0, 18 ) );
+		if ( is_callable( [ YSPaymentMerchantTradeNo::class, 'index_issued_reference' ] ) ) {
+			$selection = EcpayPaymentAttempt::reserve_merchant_trade_no( $order_id, $this->get_id(), $order_number, $legacy );
+			$this->merchant_trade_no_fallback = $selection['fallback'];
+			return $selection['number'];
+		}
 
-		// 續作：這個 operation 已經有交易編號就沿用它（即使導出邏輯日後改版，
-		// 已經送到綠界的那一個才是事實）。
 		$recorded_key = (string) ( $payment_detail['ecpay_operation_key'] ?? '' );
 		$recorded_mtn = (string) ( $payment_detail['mer_trade_no'] ?? '' );
 		if ( '' !== $recorded_key && '' !== $recorded_mtn && hash_equals( $key, $recorded_key ) ) {
 			return $recorded_mtn;
 		}
 
-		return $expected;
+		return $legacy;
 	}
 }

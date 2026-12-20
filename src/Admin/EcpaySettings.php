@@ -7,6 +7,8 @@ defined( 'ABSPATH' ) || exit;
 
 use YangSheep\Ecommerce\Admin\YSAdminApp;
 use YangSheep\Ecommerce\Admin\YSAdminAssets;
+use YangSheep\Ecommerce\Admin\Partials\YSAdminTextPartial;
+use YangSheep\Ecommerce\Services\Payment\YSPaymentMerchantTradeNo;
 use YangSheep\YSCartEcpay\Plugin;
 use YangSheep\YSCartEcpay\Payment\EcpayPaymentCatalog;
 use YangSheep\YSCartEcpay\Shipping\Ecpay\EcpayShippingCatalog;
@@ -455,8 +457,12 @@ final class EcpaySettings {
 			return $cleared;
 		}
 
-		$out = [
-			$keys['test_mode']   => isset( $_POST[ 'ys_ec_ecpay_' . $prefix . '_test_mode' ] ) ? '1' : '0',
+		// 執行環境：重做頁是並排兩個選項，選「正式環境」會送出 '0'，所以看送來的值、不看有沒有送：
+		// 只有剛好是字串 '1' 存測試；'0'、沒送（舊頁的勾選框沒勾就不會送）、陣列或其他字都存正式。存值格式 '1'／'0' 不變。
+		// 直接比對、不先 trim 也不先 sanitize_text_field：那兩者會去掉頭尾空白，' 1'、'1 ' 會被當成 '1' 存成測試。
+		$test_mode = $_POST[ 'ys_ec_ecpay_' . $prefix . '_test_mode' ] ?? null;
+		$out       = [
+			$keys['test_mode']   => is_string( $test_mode ) && '1' === wp_unslash( $test_mode ) ? '1' : '0',
 			$keys['merchant_id'] => sanitize_text_field( wp_unslash( (string) ( $_POST[ 'ys_ec_ecpay_' . $prefix . '_merchant_id' ] ?? '' ) ) ),
 		];
 		foreach ( [ 'hash_key', 'hash_iv', 'credit_check_code' ] as $secret_key ) {
@@ -643,6 +649,15 @@ final class EcpaySettings {
 					'size'    => 'sm',
 				],
 			] );
+		}
+
+		if ( ! is_callable( [ YSPaymentMerchantTradeNo::class, 'index_issued_reference' ] ) ) {
+			$text = __( '編號統一需要核心 3.0.6，目前沿用舊格式。', 'ys-cart-ecpay' );
+			if ( is_callable( [ YSAdminTextPartial::class, 'render' ] ) ) {
+				YSAdminTextPartial::render( [ 'text' => $text, 'tag' => 'p', 'tone' => 'muted' ] );
+			} else {
+				echo '<p class="description">' . esc_html( $text ) . '</p>';
+			}
 		}
 
 		$template = YS_CART_ECPAY_DIR . ( $kh ? 'templates/admin/ecpay-settings-kh.php' : 'templates/admin/ecpay-settings.php' );

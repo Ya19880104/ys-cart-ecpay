@@ -11,8 +11,10 @@ use YangSheep\YSCartEcpay\Ecpg\EcpgOrderContext;
 use YangSheep\YSCartEcpay\Ecpg\EcpgSettlement;
 use YangSheep\YSCartEcpay\Payment\EcpayLatePaidNotify;
 use YangSheep\YSCartEcpay\Payment\EcpayPaymentAttempt;
+use YangSheep\YSCartEcpay\Payment\EcpayPaymentOrderLookup;
 use YangSheep\Ecommerce\Security\YSInboundPermission;
 use YangSheep\Ecommerce\Services\Payment\YSPaymentLifecycleService;
+use YangSheep\Ecommerce\Services\Payment\YSPaymentMerchantTradeNo;
 use YangSheep\Ecommerce\Utils\YSLogger;
 use YangSheep\YSCartEcpay\Support\EcpayAmount;
 use YangSheep\YSCartEcpay\Support\CheckMacValue;
@@ -95,6 +97,9 @@ final class EcpayPaymentController {
 
 		$order = $this->find_order_by_merchant_trade_no( (string) ( $params['MerchantTradeNo'] ?? '' ) );
 		if ( ! $order ) {
+			if ( '1' === ( $params['RtnCode'] ?? '' ) && '1' !== ( $params['SimulatePaid'] ?? '' ) ) {
+				$this->log_unmatched_payment( $params );
+			}
 			$this->respond_text( '0|Order Not Found', 404 );
 		}
 
@@ -367,7 +372,7 @@ final class EcpayPaymentController {
 				'order_id' => (int) $order->id,
 			] );
 		}
-		if ( EcpayLatePaidNotify::OUTCOME_PAID === $outcome && is_array( $evidence ) && $evidence['installment_fallback'] ) {
+		if ( in_array( $outcome, [ EcpayLatePaidNotify::OUTCOME_PAID, EcpayLatePaidNotify::OUTCOME_CREDITED ], true ) && is_array( $evidence ) && $evidence['installment_fallback'] ) {
 			YSLogger::error( 'ecpay', '分期交易被綠界改以一次付清成立（廠商可能未開通該期數）', [
 				'order_id'          => (int) $order->id,
 				'merchant_trade_no' => sanitize_text_field( (string) ( $params['MerchantTradeNo'] ?? '' ) ),
@@ -649,7 +654,31 @@ final class EcpayPaymentController {
 		return trim( (string) ( $params['PaymentNo'] ?? '' ) );
 	}
 
+	/** @param array<string,string> $params */
+	private function log_unmatched_payment( array $params ): void {
+		$merchant_trade_no = sanitize_text_field( $params['MerchantTradeNo'] ?? '' );
+		$trade_no          = sanitize_text_field( $params['TradeNo'] ?? '' );
+		$amount            = EcpayAmount::from_wire( $params['TradeAmt'] ?? null );
+		$payment_date      = sanitize_text_field( $params['PaymentDate'] ?? '' );
+		$message           = sprintf(
+			'綠界回報付款成功（商店訂單編號 %1$s、綠界交易編號 %2$s、金額 %3$s、付款時間 %4$s），本站查找範圍內沒有對應訂單。請到綠界後台用上述編號查交易與交易描述，找到並核對本站訂單後，再手動標記為已付款。',
+			'' !== $merchant_trade_no ? $merchant_trade_no : '未提供',
+			'' !== $trade_no ? $trade_no : '未提供',
+			null !== $amount ? '新台幣 ' . $amount . ' 元' : '未提供有效金額',
+			'' !== $payment_date ? $payment_date : '未提供'
+		);
+		YSLogger::error( 'ecpay', $message, [
+			'merchant_trade_no' => $merchant_trade_no,
+			'trade_no'          => $trade_no,
+			'amount'            => $amount,
+			'payment_date'      => $payment_date,
+		] );
+	}
+
 	private function find_order_by_merchant_trade_no( string $merchant_trade_no, bool $include_history = true ): ?object {
+		if ( is_callable( [ YSPaymentMerchantTradeNo::class, 'index_issued_reference' ] ) ) {
+			return EcpayPaymentOrderLookup::find( $merchant_trade_no, $include_history );
+		}
 		if ( '' === $merchant_trade_no ) {
 			return null;
 		}
@@ -756,7 +785,18 @@ final class EcpayPaymentController {
 			if ( null !== $claim ) {
 				// 延遲帳本收下、已證明的成功款照外掛的語意留記號或記錄與
 				// 訂單備註（EcpayLatePaidNotify::record_historical_paid()）；寫好就 ACK，沒寫好才 500。
-				$historical = EcpayLatePaidNotify::record_historical_paid( $order, $params, (string) $claim['trade_no'], (int) $claim['amount'] );
+				// 訂單還在等付款或已結束時先交核心入帳（核心 3.0.6 起）；付款明細 DTO 與證據欄位和一般成功通知同一份。
+				$historical = EcpayLatePaidNotify::record_historical_paid(
+					$order,
+					$params,
+					(string) $claim['trade_no'],
+					(int) $claim['amount'],
+					$merchant_id,
+					$environment,
+					function ( string $gateway_id ) use ( $params ): array {
+						return [ $this->detail_from_payload( $params, $gateway_id ), $this->paid_callback_evidence( $params, $gateway_id )['fields'] ];
+					}
+				);
 				if ( ! EcpayLatePaidNotify::may_ack( $historical ) ) {
 					$this->respond_text( '0|Persist Failed', 500 );
 					return $result;

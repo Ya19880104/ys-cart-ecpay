@@ -5,10 +5,11 @@ namespace YangSheep\YSCartEcpay\Payment {
 	final class EcpayRenewalAdminResolution {
 		public static array $calls = [];
 		public static array $view = [];
+		public static array $answer = [];
 		public static function inspect( object $order, int $actor ): array { return self::$view; }
 		public static function query( int $id, int $actor, string $token ): array {
 			self::$calls[] = [ 'query', $id, $actor, $token ];
-			return [ 'ok' => true, 'code' => 'query_unpaid', 'message' => '已確認未付款。' ];
+			return self::$answer;
 		}
 		public static function cancel( int $id, int $actor, string $token, string $query ): array {
 			self::$calls[] = [ 'cancel', $id, $actor, $token, $query ];
@@ -32,7 +33,16 @@ namespace YangSheep\Ecommerce\Admin\Partials {
 		public static function close(): void {}
 	}
 	final class YSAdminTextPartial { public static function render( array $a ): void { Calls::add( 'text', $a ); } }
-	final class YSAdminNoticePartial { public static function render( array $a ): void { Calls::add( 'notice', $a ); } }
+	if ( in_array( 'without-feedback', $argv, true ) ) {
+		// 沒有中央浮出通知與原位紅字的核心（3.0.0～3.0.2）：提示元件只有 render()。
+		final class YSAdminNoticePartial { public static function render( array $a ): void { Calls::add( 'notice', $a ); } }
+	} else {
+		final class YSAdminNoticePartial {
+			public static function render( array $a ): void { Calls::add( 'notice', $a ); }
+			public static function feedback( array $a ): void { Calls::add( 'feedback', $a ); }
+			public static function line( array $a, string $identity = '' ): void { Calls::add( 'line', $a ); }
+		}
+	}
 	final class YSAdminButtonPartial { public static function render( array $a ): void { Calls::add( 'button', $a ); } }
 	final class YSAdminFormPartial {
 		public static function render( array $a ): void { Calls::add( 'form', [ 'hidden' => $a['hidden'] ?? [] ] ); ( $a['body'] )(); }
@@ -87,6 +97,7 @@ namespace {
 		$GLOBALS['ui_order'] = (object) [ 'id' => 501, 'status' => 'pending' ];
 		Service::$view = [ 'eligible' => true, 'reason' => 'ok', 'view_token' => str_repeat( 'a', 64 ),
 			'query_id' => str_repeat( 'b', 32 ), 'cancel_available' => false ];
+		Service::$answer = [ 'ok' => true, 'code' => 'query_unpaid', 'message' => '已確認未付款。' ];
 	};
 	$reset(); EcpayRenewalAdmin::register();
 	$check( 'central sidebar hook receives order and id', in_array( [ 'ys_ec_admin_order_detail_sidebar_before_timeline', [ EcpayRenewalAdmin::class, 'render' ], 10, 2 ], $GLOBALS['ui_hooks'], true ) );
@@ -127,11 +138,85 @@ namespace {
 	$check( 'unrelated or closed order has no controls', [] === Calls::$rows && [] === Service::$calls );
 	$reset(); EcpayRenewalAdmin::render( $GLOBALS['ui_order'], 502 );
 	$check( 'mismatched sidebar context has no controls', [] === Calls::$rows && [] === Service::$calls );
+	// 兩種核心：有中央浮出通知與原位紅字（預設）／沒有（without-feedback，提示元件只有 render()，要跟原本逐字相同）。
+	$central = method_exists( \YangSheep\Ecommerce\Admin\Partials\YSAdminNoticePartial::class, 'feedback' );
+	echo 'V080_MODE ' . ( $central ? 'feedback' : 'without-feedback' ) . "\n";
+	$refresh_href = 'https://admin.invalid/wp-admin/admin.php?page=ys-ec-orders&action=view&id=501';
+	$kinds = static fn ( array $rows ): array => array_map( static fn ( array $r ): string => $r[0], $rows );
+	$of = static fn ( array $rows, string $kind ): array => array_values( array_filter( $rows, static fn ( array $r ): bool => $kind === $r[0] ) );
+	$has_refresh = static fn ( array $rows ): bool => 1 === count( array_filter( $rows, static fn ( array $r ): bool => 'button' === $r[0] && $refresh_href === ( $r[1]['href'] ?? null ) ) );
+	/** 查詢成功：有浮出通知的核心只交一則成功浮出通知（不帶網址鍵），沒有提示框也沒有紅字；沒有的核心照原本印成功提示框。兩種都保留重新開啟訂單頁的按鈕。 */
+	$judge_success = static function ( array $rows, array $answer ) use ( $central, $of, $has_refresh ): bool {
+		$expected = [ 'tone' => 'success', 'text' => $answer['message'], 'attrs' => [ 'data-ys-ecpay-renewal-result' => $answer['code'] ] ];
+		$central_ok = [] === $of( $rows, 'notice' ) && [] === $of( $rows, 'line' ) && [ [ 'feedback', $expected ] ] === $of( $rows, 'feedback' );
+		$fallback_ok = [] === $of( $rows, 'feedback' ) && [] === $of( $rows, 'line' ) && [ [ 'notice', $expected ] ] === $of( $rows, 'notice' );
+		return ( $central ? $central_ok : $fallback_ok ) && $has_refresh( $rows ) && ( $central ? 'feedback' : 'notice' ) === ( $rows[0][0] ?? '' );
+	};
+	/** 查詢失敗：有浮出通知的核心交一則失敗浮出通知，再加一行同文字的紅字（續扣區塊還會畫就放在區塊最上方、說明文字前；不畫就留在原本提示框的位置）；沒有的核心照原本印警告提示框。都沒有重新開啟按鈕。 */
+	$judge_failure = static function ( array $rows, array $answer, bool $open ) use ( $central, $of, $has_refresh, $kinds ): bool {
+		$attrs = [ 'data-ys-ecpay-renewal-result' => $answer['code'] ];
+		$order = $kinds( $rows );
+		if ( $has_refresh( $rows ) ) { return false; }
+		if ( ! $central ) {
+			return [ [ 'notice', [ 'tone' => 'warning', 'text' => $answer['message'], 'attrs' => $attrs ] ] ] === $of( $rows, 'notice' ) && [] === $of( $rows, 'feedback' ) && [] === $of( $rows, 'line' )
+				&& ( $open ? [ 'notice', 'section', 'text' ] === array_slice( $order, 0, 3 ) : [ 'notice' ] === $order );
+		}
+		return [] === $of( $rows, 'notice' ) && [ [ 'feedback', [ 'tone' => 'danger', 'text' => $answer['message'], 'attrs' => $attrs ] ] ] === $of( $rows, 'feedback' )
+			&& [ [ 'line', [ 'text' => $answer['message'], 'tone' => 'danger' ] ] ] === $of( $rows, 'line' )
+			&& ( $open ? [ 'feedback', 'section', 'line', 'text' ] === array_slice( $order, 0, 4 ) : [ 'feedback', 'line' ] === $order );
+	};
 	$reset(); $_POST = $valid(); EcpayRenewalAdmin::render( $GLOBALS['ui_order'], 501 );
-	$check( 'sidebar submits through guarded controller and central notice', 1 === count( Service::$calls ) && 1 === count( array_filter( Calls::$rows, static fn ( array $r ): bool => 'notice' === $r[0] ) ) );
+	$success_rows = Calls::$rows; $success_answer = Service::$answer;
+	$check( 'sidebar submits through guarded controller and central notice', 1 === count( Service::$calls ) && $judge_success( $success_rows, $success_answer ) );
 	$refresh = array_values( array_filter( Calls::$rows, static fn ( array $r ): bool => 'button' === $r[0] && isset( $r[1]['href'] ) ) );
 	$check( 'successful action offers a same-order GET link for the already-rendered Core status cards', 1 === count( $refresh )
 		&& 'https://admin.invalid/wp-admin/admin.php?page=ys-ec-orders&action=view&id=501' === $refresh[0][1]['href'] );
+	$failed = [ 'ok' => false, 'code' => 'query_unconfirmed', 'message' => '這次查詢沒有得到付款結果。' ];
+	$reset(); Service::$answer = $failed; $_POST = $valid(); EcpayRenewalAdmin::render( $GLOBALS['ui_order'], 501 );
+	$failure_rows = Calls::$rows;
+	$check( 'failed query is a danger toast plus a red line at the top of the still-open query section (a warning box on Core without them)', 1 === count( Service::$calls ) && $judge_failure( $failure_rows, $failed, true ) );
+	$reset(); Service::$answer = $failed; Service::$view['eligible'] = false; $_POST = $valid(); EcpayRenewalAdmin::render( $GLOBALS['ui_order'], 501 );
+	$closed_rows = Calls::$rows;
+	$check( 'failed query on an order that can no longer be queried keeps the red line where the notice was', $judge_failure( $closed_rows, $failed, false ) );
+	$reset(); $_POST = array_replace( $valid(), [ '_ys_ecpay_renewal_nonce' => 'bad' ] ); EcpayRenewalAdmin::render( $GLOBALS['ui_order'], 501 );
+	$check( 'refused submission is shown like a failed query without calling the query service', [] === Service::$calls
+		&& $judge_failure( Calls::$rows, [ 'code' => 'nonce_invalid', 'message' => '操作驗證失敗，請重新開啟訂單再核對。' ], true ) );
+	// 突變自證：原紀錄通過、突變真的改到紀錄、突變後判式不通過，三者都成立才算。
+	$mutants = 0;
+	$mutant = static function ( string $name, array $original, array $mutated, callable $judge ) use ( $check, &$mutants ): void {
+		++$mutants;
+		$check( 'mutation is caught: ' . $name, $judge( $original ) && $mutated !== $original && ! $judge( $mutated ) );
+	};
+	$tone = static function ( array $rows, string $kind, string $value ): array {
+		foreach ( $rows as $i => $row ) { if ( $kind === $row[0] ) { $rows[ $i ][1]['tone'] = $value; } }
+		return $rows;
+	};
+	$swap = static function ( array $rows, int $a, int $b ): array {
+		if ( isset( $rows[ $a ], $rows[ $b ] ) ) { [ $rows[ $a ], $rows[ $b ] ] = [ $rows[ $b ], $rows[ $a ] ]; }
+		return $rows;
+	};
+	$ok_judge = static fn ( array $rows ): bool => $judge_success( $rows, $success_answer );
+	$bad_judge = static fn ( array $rows ): bool => $judge_failure( $rows, $failed, true );
+	$closed_judge = static fn ( array $rows ): bool => $judge_failure( $rows, $failed, false );
+	$result_kind = $central ? 'feedback' : 'notice';
+	$mutant( 'success result changes tone', $success_rows, $tone( $success_rows, $result_kind, 'danger' ), $ok_judge );
+	$mutant( 'success result drops the refresh button', $success_rows, array_values( array_filter( $success_rows, static fn ( array $r ): bool => ! isset( $r[1]['href'] ) ) ), $ok_judge );
+	$mutant( 'success result gains a red line', $success_rows, array_merge( [ [ 'line', [ 'text' => 'x', 'tone' => 'danger' ] ] ], $success_rows ), $ok_judge );
+	$mutant( 'success result gains a second box', $success_rows, array_merge( [ [ 'notice', [ 'tone' => 'success', 'text' => 'x' ] ] ], $success_rows ), $ok_judge );
+	$mutant( 'failure result changes to success tone', $failure_rows, $tone( $failure_rows, $result_kind, 'success' ), $bad_judge );
+	$mutant( 'failure result gains the refresh button', $failure_rows, array_merge( $failure_rows, [ [ 'button', [ 'href' => $refresh_href ] ] ] ), $bad_judge );
+	$mutant( 'failure result gains a second box', $failure_rows, array_merge( [ [ 'notice', [ 'tone' => 'warning', 'text' => 'x' ] ] ], $failure_rows ), $bad_judge );
+	if ( $central ) {
+		$mutant( 'failure red line moves outside the query section', $failure_rows, $swap( $failure_rows, 1, 2 ), $bad_judge );
+		$mutant( 'failure red line moves below the explanation', $failure_rows, $swap( $failure_rows, 2, 3 ), $bad_judge );
+		$mutant( 'failure loses its red line', $failure_rows, array_values( array_filter( $failure_rows, static fn ( array $r ): bool => 'line' !== $r[0] ) ), $bad_judge );
+		$mutant( 'failure red line is not danger', $failure_rows, $tone( $failure_rows, 'line', 'warning' ), $bad_judge );
+		$mutant( 'closed order red line comes before the toast', $closed_rows, $swap( $closed_rows, 0, 1 ), $closed_judge );
+	} else {
+		$mutant( 'fallback box moves after the query section', $failure_rows, $swap( $failure_rows, 0, 1 ), $bad_judge );
+		$mutant( 'fallback gains a toast', $closed_rows, array_merge( $closed_rows, [ [ 'feedback', [ 'tone' => 'danger', 'text' => 'x' ] ] ] ), $closed_judge );
+	}
+	echo "V080_MUTANTS {$mutants}\n";
 	$source = file_get_contents( $file );
 	$check( 'admin has no inline CSS or direct provider HTTP', ! str_contains( $source, '<style' ) && ! str_contains( $source, 'wp_remote_' ) && ! str_contains( $source, 'curl_' ) );
 	$plugin = file_get_contents( $root . '/src/Plugin.php' );

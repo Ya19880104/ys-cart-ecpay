@@ -1,4 +1,4 @@
-# 信用卡退款驗證 Gate（feat/credit-refund 併入 main 的必要條件）
+# 信用卡退款驗證 Gate（信用卡退款功能併入 main 的必要條件）
 
 > 狀態：**全部未通過前不併 main、不發版、不對外宣稱支援退款。**
 > 🔴 **綠界官方明載：測試環境（stage）因無實際授權，`CreditDetail/DoAction` 不可用**——

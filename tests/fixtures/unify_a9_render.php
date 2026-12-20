@@ -49,7 +49,18 @@ namespace {
 	function esc_attr_e( string $s, string $domain = '' ): void { echo esc_attr( $s ); }
 	function sanitize_key( string $s ): string { return (string) preg_replace( '/[^a-z0-9_-]/', '', strtolower( $s ) ); }
 	function sanitize_html_class( string $s ): string { return (string) preg_replace( '/[^a-zA-Z0-9_-]/', '', $s ); }
-	function sanitize_text_field( mixed $s ): string { return strip_tags( (string) $s ); }
+	// 照 WordPress 6.8 的 sanitize_text_field()（_sanitize_text_fields，不保留換行；不跑 filter）：陣列與物件變空字串、無效 UTF-8 變空字串、
+	// 去標籤（script／style 連內容）、空白與換行併成一格、頭尾去空白、拿掉 %xx 編碼。存檔要看得出 ' 1' 經過它會變成 '1'。
+	function sanitize_text_field( mixed $s ): string {
+		if ( is_array( $s ) || is_object( $s ) ) { return ''; }
+		$s = (string) $s;
+		if ( 1 !== preg_match( '//u', $s ) ) { return ''; }
+		if ( str_contains( $s, '<' ) ) { $s = strip_tags( (string) preg_replace( '@<(script|style)[^>]*?>.*?</\\1>@si', '', $s ) ); }
+		$s     = trim( (string) preg_replace( '/[\r\n\t ]+/', ' ', $s ) );
+		$found = false;
+		while ( 1 === preg_match( '/%[a-f0-9]{2}/i', $s, $match ) ) { $s = str_replace( $match[0], '', $s ); $found = true; }
+		return $found ? trim( (string) preg_replace( '/ +/', ' ', $s ) ) : $s;
+	}
 	function wp_unslash( mixed $s ): mixed { return is_string( $s ) ? stripslashes( $s ) : $s; }
 	function wp_parse_url( string $url, int $part = -1 ): mixed { return parse_url( html_entity_decode( $url ), $part ); }
 	function admin_url( string $path = '' ): string { return 'https://fixture.invalid/wp-admin/' . $path; }
@@ -100,6 +111,17 @@ namespace {
 	$notice_fixture = 'payment-list-notice' === ( $argv[4] ?? '' );
 	if ( ! in_array( $mode, $notice_fixture ? [ 'core2-native', 'core3' ] : [ 'core2', 'core3' ], true ) || ! is_dir( $core . '/src/Admin/Partials' ) ) { throw new \RuntimeException( 'Explicit mode and core source root required' ); }
 	if ( $mode === 'core2' ) { require __DIR__ . '/core_admin_partials_stub.php'; }
+	// 沒有中央浮出通知與原位紅字的核心（3.0.0～3.0.2 的重做頁）：呼叫端先設 $GLOBALS['a9_without_feedback']，這裡改載受測核心同一份
+	// 提示元件，只把 line()、feedback() 兩個方法改名（外掛看 method_exists 判斷），其餘輸出逐位元組照核心；用來核外掛的退路畫法。
+	if ( 'core3' === $mode && ! empty( $GLOBALS['a9_without_feedback'] ) ) {
+		spl_autoload_register( static function ( string $class ) use ( $core ): void {
+			if ( 'YangSheep\\Ecommerce\\Admin\\Partials\\YSAdminNoticePartial' !== $class ) { return; }
+			$source = (string) file_get_contents( $core . '/src/Admin/Partials/YSAdminNoticePartial.php' );
+			$hidden = str_replace( [ 'public static function line(', 'public static function feedback(' ], [ 'public static function a9_hidden_line(', 'public static function a9_hidden_feedback(' ], $source, $count );
+			if ( 2 !== $count || ! str_starts_with( $hidden, '<?php' ) ) { throw new \RuntimeException( 'Core notice partial has no line()/feedback() to hide' ); }
+			eval( substr( $hidden, 5 ) );
+		}, true, true );
+	}
 	spl_autoload_register( static function ( string $class ) use ( $core, $mode ): void {
 		if ( 'core2-native' === $mode && str_starts_with( $class, 'YangSheep\\Ecommerce\\Admin\\Partials\\' ) ) {
 			return;
@@ -228,5 +250,21 @@ namespace {
 		ob_start(); EcpaySettings::render_page(); $html = (string) ob_get_clean();
 		$notifications[] = [ 'code' => $code, 'html' => $html, 'expected' => $errors[ $code ] ?? null ];
 	}
-	echo json_encode( [ 'mode' => $mode, 'has_method' => method_exists( \YangSheep\Ecommerce\Admin\YSAdminAssets::class, 'is_rebuilt_request' ), 'routes' => apply_filters( 'ys_ec_admin_kh_addon_routes', [ 'ys-provider-sibling' => [ 'edit' ] ] ), 'no_opt_in' => $not_opted_in, 'fallback_bytes_same' => $fallback === $fallback_legacy, 'other_action' => $other_action, 'rows' => $rows, 'home_rows' => $home_rows, 'setting_reads' => $GLOBALS['wpdb']->setting_reads, 'notifications' => $notifications ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES );
+	// 存檔錯誤畫在哪裡（只有重做頁）：每個錯誤碼在四個分頁、供應商啟用與否各畫一次，外加同一頁沒有錯誤的底圖（code none）。
+	$placements = [];
+	if ( 'core3' === $mode ) {
+		foreach ( [ 'api', 'payment', 'shipping', 'diagnostics' ] as $tab ) {
+			foreach ( [ false, true ] as $enabled ) {
+				foreach ( array_merge( [ 'none' ], array_keys( $errors ) ) as $code ) {
+					$GLOBALS['a9_settings'] = $last_settings;
+					$GLOBALS['a9_settings'][ Settings::ENABLED ] = $enabled ? '1' : '0';
+					$_GET = [ 'page' => 'ys-provider-ecpay', 'tab' => $tab ] + ( 'none' === $code ? [] : [ 'settings_error' => $code ] );
+					$GLOBALS['a9_crash'] = false; $GLOBALS['a9_core_enabled'] = true;
+					ob_start(); EcpaySettings::render_page(); $html = (string) ob_get_clean();
+					$placements[] = [ 'id' => 'placement:' . $tab . ':' . (int) $enabled . ':' . $code, 'tab' => $tab, 'enabled' => $enabled, 'code' => $code, 'html' => $html ];
+				}
+			}
+		}
+	}
+	echo json_encode( [ 'mode' => $mode, 'has_method' => method_exists( \YangSheep\Ecommerce\Admin\YSAdminAssets::class, 'is_rebuilt_request' ), 'routes' => apply_filters( 'ys_ec_admin_kh_addon_routes', [ 'ys-provider-sibling' => [ 'edit' ] ] ), 'no_opt_in' => $not_opted_in, 'fallback_bytes_same' => $fallback === $fallback_legacy, 'fallback_page' => $fallback, 'fallback_legacy' => $fallback_legacy,'other_action' => $other_action, 'rows' => $rows, 'home_rows' => $home_rows, 'setting_reads' => $GLOBALS['wpdb']->setting_reads, 'notifications' => $notifications, 'placements' => $placements ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES );
 }

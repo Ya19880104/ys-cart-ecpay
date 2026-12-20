@@ -49,27 +49,39 @@ final class EcpayRenewalAdmin {
 			|| ! self::partials_available() ) {
 			return;
 		}
+		// 查詢失敗時要留在原位的紅字；續扣區塊還會畫出來就放在區塊最上方，不畫就留在原本提示框的位置。
+		$failure = '';
 		// Only this named form is consumed. Nonces from other Core order forms remain independent.
 		if ( array_key_exists( 'ys_ecpay_renewal_action', $_POST ) ) {
 			$result = self::handle_action( $order_id, wp_unslash( $_POST ) );
-			YSAdminNoticePartial::render( [
-				'tone' => true === ( $result['ok'] ?? false ) ? 'success' : 'warning',
-				'text' => (string) $result['message'],
-				'attrs' => [ 'data-ys-ecpay-renewal-result' => (string) $result['code'] ],
-			] );
+			if ( method_exists( YSAdminNoticePartial::class, 'feedback' ) && method_exists( YSAdminNoticePartial::class, 'line' ) ) {
+				// 同一次 POST 回應的結果交給核心浮出通知；網址上沒有結果參數，不給 query_keys。
+				YSAdminNoticePartial::feedback( [
+					'tone' => true === ( $result['ok'] ?? false ) ? 'success' : 'danger',
+					'text' => (string) $result['message'],
+					'attrs' => [ 'data-ys-ecpay-renewal-result' => (string) $result['code'] ],
+				] );
+				$failure = true === ( $result['ok'] ?? false ) ? '' : (string) $result['message'];
+			} else {
+				YSAdminNoticePartial::render( [
+					'tone' => true === ( $result['ok'] ?? false ) ? 'success' : 'warning',
+					'text' => (string) $result['message'],
+					'attrs' => [ 'data-ys-ecpay-renewal-result' => (string) $result['code'] ],
+				] );
+			}
 			if ( true === ( $result['ok'] ?? false ) ) {
 				YSAdminButtonPartial::render( [ 'label' => '重新開啟訂單頁核對最新狀態',
 					'href' => admin_url( 'admin.php?page=ys-ec-orders&action=view&id=' . $order_id ), 'variant' => 'secondary' ] );
 			}
 			YSOrder::forget( $order_id );
 			$fresh = YSOrder::find( $order_id );
-			if ( ! is_object( $fresh ) || (int) ( $fresh->id ?? 0 ) !== $order_id ) { return; }
+			if ( ! is_object( $fresh ) || (int) ( $fresh->id ?? 0 ) !== $order_id ) { self::failure_line( $failure ); return; }
 			$order = $fresh;
 		}
 		$view = EcpayRenewalAdminResolution::inspect( $order, get_current_user_id() );
-		if ( true !== ( $view['eligible'] ?? false ) ) { return; }
+		if ( true !== ( $view['eligible'] ?? false ) ) { self::failure_line( $failure ); return; }
 		$token = $view['view_token'] ?? null;
-		if ( ! is_string( $token ) || 1 !== preg_match( '/^[a-f0-9]{64}$/D', $token ) ) { return; }
+		if ( ! is_string( $token ) || 1 !== preg_match( '/^[a-f0-9]{64}$/D', $token ) ) { self::failure_line( $failure ); return; }
 		$hidden = [
 			'_ys_ecpay_renewal_nonce' => wp_create_nonce( self::nonce_action( $order_id ) ),
 			'ys_ecpay_renewal_order_id' => (string) $order_id,
@@ -81,6 +93,7 @@ final class EcpayRenewalAdmin {
 			'attrs' => [ 'data-ys-ecpay-renewal-admin' => (string) $order_id ],
 		] );
 		YSAdminLayoutPartial::stack_open( [ 'gap' => 3 ] );
+		self::failure_line( $failure );
 		YSAdminTextPartial::render( [ 'tag' => 'p', 'tone' => 'muted',
 			'text' => '本站已經記下要送出這次續扣，但還沒有記下付款結果。請先向綠界查詢：綠界回覆已付款才會補記，不會再次扣款。查不到付款結果時，請到綠界後台核對這筆扣款。' ] );
 		YSAdminFormPartial::render( [
@@ -98,6 +111,12 @@ final class EcpayRenewalAdmin {
 
 	private static function nonce_action( int $order_id ): string { return 'ys_cart_ecpay_renewal_admin_' . $order_id; }
 	private static function refused( string $code, string $message ): array { return [ 'ok' => false, 'code' => $code, 'message' => $message ]; }
+	/** 查詢失敗的原位紅字；只有核心提供 line() 時才會拿到非空字串。 */
+	private static function failure_line( string $text ): void {
+		if ( '' !== $text ) {
+			YSAdminNoticePartial::line( [ 'text' => $text, 'tone' => 'danger' ] );
+		}
+	}
 	private static function partials_available(): bool {
 		foreach ( [ YSAdminSectionPartial::class, YSAdminLayoutPartial::class, YSAdminTextPartial::class,
 			YSAdminFormPartial::class, YSAdminButtonPartial::class, YSAdminNoticePartial::class ] as $class ) {

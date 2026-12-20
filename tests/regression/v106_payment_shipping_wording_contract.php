@@ -515,6 +515,9 @@ foreach ( $scanned as $path ) {
 // 以及綠界規則原本的用字（卡號判定為簽帳金融卡）。
 $inner_allowed = [
 	'src/Api/EcpayLogisticsController.php' => [ 'CRITICAL: 物流 callback 缺少貨態代碼或核心物流服務（不 ACK，等重送）' => 1 ],
+	// 0.5.15 具名放行（2026-12-16，12-16 裁定）：YS CART 3.0.6 編號統一在設定頁加的舊核心提示，
+	// 「核心」指 YS CART 核心版本，是事實、裁定保留；只放這一句、一次。
+	'src/Admin/EcpaySettings.php' => [ '編號統一需要核心 3.0.6，目前沿用舊格式。' => 1 ],
 	'src/Ecpg/EcpgSettlement.php' => [ 'CRITICAL: ECPG 訂單已付款後，綠界又回報一筆查單證實的付款（可能重複付款，判斷不出訂單由哪一筆付清）；已在訂單留下備註，訂單沒有改變、不會自動退款，請到綠界後台核對，確認是重複付款再人工退款' => 1, 'ECPG 綁卡已存入卡片庫；初始訂閱已綁定或已交由 Core 以收據上的權威綁定' => 1 ],
 	'src/Payment/EcpayLatePaidNotify.php' => [ 'CRITICAL: 綠界通知晚到的付款：訂單已付款，判斷不出由哪一筆付清（可能重複付款）；' => 1 ],
 	'templates/admin/ecpay-settings-kh.php' => [ '綠界規則：分期不可與紅利折抵、定期定額同時設定；銀聯卡不支援分期；卡號判定為簽帳金融卡時綠界會擋下分期交易。' => 1 ],
@@ -556,7 +559,9 @@ $english_allowed = [
 	'templates/admin/ecpay-settings.php'              => [ 'Hash Key' => 2, 'Hash IV' => 2 ],
 ];
 // 含變數的雙引號字串會被切成片段，SQL 開頭的片段不是句子。
-$english = '/^(?!(?:SELECT|INSERT|UPDATE|DELETE)\b)(?:Print|[A-Z][A-Za-z]*(?: [A-Za-z,]+)+\.?)$/';
+// 0.5.15（12-16 裁定）：整段只有 SQL 關鍵字「UNION ALL」的片段也不是句子（EcpayPaymentOrderLookup 的兩段查詢合併）；
+// 只放這個完整片段，後面接其他字的仍照句子判斷。
+$english = '/^(?!(?:SELECT|INSERT|UPDATE|DELETE)\b|UNION ALL$)(?:Print|[A-Z][A-Za-z]*(?: [A-Za-z,]+)+\.?)$/';
 foreach ( $scanned as $path ) {
 	if ( ! str_ends_with( $path, '.php' ) ) {
 		continue;

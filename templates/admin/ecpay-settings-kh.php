@@ -14,6 +14,7 @@ use YangSheep\Ecommerce\Admin\Partials\YSAdminNavTabsPartial;
 use YangSheep\Ecommerce\Admin\Partials\YSAdminNoticePartial;
 use YangSheep\Ecommerce\Admin\Partials\YSAdminSectionPartial;
 use YangSheep\Ecommerce\Admin\Partials\YSAdminTextPartial;
+use YangSheep\Ecommerce\Admin\Ui\YSAdminUi;
 use YangSheep\YSCartEcpay\Support\CoreShippingContract;
 use YangSheep\YSCartEcpay\Support\ProviderMaintenanceLock;
 
@@ -23,9 +24,16 @@ $tab = (string) $settings['tab'];
 $copy = static function ( string $text ): void {
 	YSAdminTextPartial::render( [ 'text' => $text, 'tag' => 'p', 'tone' => 'muted' ] );
 };
-$section = static function ( string $title, callable $body, bool $collapsible = false, bool $open = false ): void {
+// 存檔錯誤的原位紅字（只有核心有原位紅字時才會有內容，見下方 $notices）。
+$red_lines = static function ( array $texts ): void {
+	foreach ( $texts as $text ) {
+		YSAdminNoticePartial::line( [ 'text' => $text, 'tone' => 'danger' ] );
+	}
+};
+$section = static function ( string $title, callable $body, bool $collapsible = false, bool $open = false, array $error_lines = [] ) use ( $red_lines ): void {
 	YSAdminSectionPartial::open( [ 'title' => $title, 'variant' => $collapsible ? 'default' : 'flat', 'collapsible' => $collapsible, 'open' => $open ] );
 	YSAdminLayoutPartial::stack_open( [ 'gap' => 3 ] );
+	$red_lines( $error_lines );
 	$body();
 	YSAdminLayoutPartial::stack_close();
 	YSAdminSectionPartial::close( [ 'collapsible' => $collapsible ] );
@@ -42,8 +50,32 @@ $field = static function ( string $label, string $name, array $control, string $
 $toggle = static function ( string $label, string $name, bool $checked, string $hint = '', array $attrs = [], ?string $id = null ) use ( $field ): void {
 	$field( $label, $name, [ 'type' => 'toggle', 'value' => '1', 'checked' => $checked, 'attrs' => $attrs ], $hint, $id );
 };
-$credentials = static function ( string $prefix, string $test_label ) use ( $settings, $field, $toggle ): void {
-	$toggle( $test_label, 'ys_ec_ecpay_' . $prefix . '_test_mode', ! empty( $settings[ $prefix . '_test_mode' ] ) );
+// 執行環境是二選一（正式／測試）：並排兩個選項，選到的那一項下面出灰字；存值照舊 '1'＝測試、'0'＝正式。
+// 核心的單選群組支不支援「並排」（inline）與「選到才顯示的灰字」（checked_note），看核心公布的元件能力名 field.radio_inline，
+// 不看版本號：版本號相同、但沒有這兩個參數的核心會把它們默默丟掉（選項直排、灰字消失）。
+// 核心沒有能力查詢 YSAdminUi::supports() 時才退回看重做頁開關的私有方法 kh_switch（不呼叫它，只看有沒有）。
+// 有 supports() 的核心一律以能力名為準：有 kh_switch、還沒有這個能力名的核心也走下面的退回畫法。
+// 支援：交給核心畫並排與灰字，輸出跟核心自己的金流設定頁同款；重做頁每一項的灰字都輸出，由核心樣式只顯示選到的那一項，換選項時跟著換。
+// 不支援：仍只用欄位元件。舊核心的欄位元件只收 ysca- 開頭的 class，沒辦法用版面工具類改成並排，所以照核心原樣直排；
+// 灰字改用選項既有的 description，而且只給目前選到的那一項（舊核心沒有依勾選狀態隱藏灰字的樣式，全給會同時出現兩句）。
+$environment = static function ( string $label, string $name, bool $test, array $notes ) use ( $field ): void {
+	$central = method_exists( YSAdminUi::class, 'supports' ) ? YSAdminUi::supports( 'field.radio_inline' ) : method_exists( YSAdminFieldPartial::class, 'kh_switch' );
+	$current = $test ? '1' : '0';
+	$options = [];
+	foreach ( [ '0' => __( '正式環境', 'ys-cart-ecpay' ), '1' => __( '測試環境', 'ys-cart-ecpay' ) ] as $value => $text ) {
+		$note = (string) ( $notes[ $value ] ?? '' );
+		if ( '' !== $note && $central ) {
+			$options[ $value ] = [ 'label' => $text, 'checked_note' => $note ];
+		} elseif ( '' !== $note && $current === (string) $value ) {
+			$options[ $value ] = [ 'label' => $text, 'description' => $note ];
+		} else {
+			$options[ $value ] = $text;
+		}
+	}
+	$field( $label, $name, [ 'type' => 'radio_group', 'value' => $current, 'options' => $options ] + ( $central ? [ 'inline' => true ] : [] ) );
+};
+$credentials = static function ( string $prefix, string $environment_label, array $notes ) use ( $settings, $field, $environment ): void {
+	$environment( $environment_label, 'ys_ec_ecpay_' . $prefix . '_test_mode', ! empty( $settings[ $prefix . '_test_mode' ] ), $notes );
 	$field( __( '商店代號', 'ys-cart-ecpay' ), 'ys_ec_ecpay_' . $prefix . '_merchant_id', [ 'value' => (string) $settings[ $prefix . '_merchant_id' ], 'attrs' => [ 'autocomplete' => 'off' ] ] );
 	foreach ( [ 'hash_key' => __( 'Hash Key', 'ys-cart-ecpay' ), 'hash_iv' => __( 'Hash IV', 'ys-cart-ecpay' ) ] as $key => $label ) {
 		$field( $label, 'ys_ec_ecpay_' . $prefix . '_' . $key, [
@@ -59,21 +91,67 @@ if ( ! is_file( $errors_file ) ) {
 	return;
 }
 $errors = require $errors_file;
+// 存檔結果：核心有中央浮出通知（feedback）與原位紅字（line）時，成功只跳右下浮出通知；存檔錯誤跳浮出通知，另在出錯的那一段設定開頭
+// 留一行紅字；鎖定提示是原位一行紅字。浮出通知交付後，核心會從網址拿掉 query_keys 列的鍵，重新整理不會再跳。
+// 核心沒有這兩個方法時（3.0.0～3.0.2 的重做頁），每一處照原本在頁面頂部畫帶框提示，輸出不變。
+$notices = method_exists( YSAdminNoticePartial::class, 'feedback' ) && method_exists( YSAdminNoticePartial::class, 'line' );
+// 錯誤說明講的是哪一段設定，紅字就放那一段開頭；有兩段的取本分頁畫得出來的那一段。那一段不在本分頁，或供應商沒啟用
+// （供應商設定那一疊整個隱藏，只剩「供應商狀態」看得到）時，放表單內容最上方。其餘錯誤（鎖、讀取、寫入、還原失敗，金鑰沒加密成功——
+// 兩段都有金鑰，要重新輸入每一組憑證）不屬於某一段，也放表單內容最上方。
+$error_sections = [
+	'provider_lifecycle_commit_failed_rolled_back' => [ 'status' ],
+	'unsupported_payment_mode'                     => [ 'mode' ],
+	'invalid_logistics_source'                     => [ 'logistics' ],
+	'invalid_home_credential_family'               => [ 'logistics' ],
+	'payment_list_malformed'                       => [ 'payment_methods' ],
+	'payment_list_read_failed'                     => [ 'payment_methods' ],
+	'method_lifecycle_commit_failed_rolled_back'   => [ 'payment_methods', 'shipping_methods' ],
+];
+$section_tabs = [ 'mode' => 'api', 'logistics' => 'api', 'payment_methods' => 'payment', 'shipping_methods' => 'shipping' ];
+$error_lines = [];
 YSAdminLayoutPartial::stack_open( [ 'gap' => 3 ] );
 if ( isset( $_GET['updated'] ) ) {
-	YSAdminNoticePartial::render( [ 'text' => __( '綠界設定已儲存。', 'ys-cart-ecpay' ), 'tone' => 'success', 'attrs' => [ 'role' => 'status' ] ] );
+	$saved = __( '綠界設定已儲存。', 'ys-cart-ecpay' );
+	if ( $notices ) {
+		YSAdminNoticePartial::feedback( [ 'text' => $saved, 'tone' => 'success', 'query_keys' => [ 'updated' ] ] );
+	} else {
+		YSAdminNoticePartial::render( [ 'text' => $saved, 'tone' => 'success', 'attrs' => [ 'role' => 'status' ] ] );
+	}
 }
 // 設定寫入管線回傳的封閉錯誤碼，加上讀取時偵測到的付款方式清單錯誤（整合 27db9384）；對照舊樣板，
 // 訊息與判準維持不變，同碼只顯示一次。
+$saved_error = sanitize_key( wp_unslash( (string) ( $_GET['settings_error'] ?? '' ) ) );
 $visible_errors = array_unique( array_intersect( [
-	sanitize_key( wp_unslash( (string) ( $_GET['settings_error'] ?? '' ) ) ),
+	$saved_error,
 	$settings['payment_list_error'] ?? '',
 ], array_keys( $errors ) ) );
 foreach ( $visible_errors as $error ) {
-	YSAdminNoticePartial::render( [ 'text' => $errors[ $error ], 'tone' => 'danger', 'attrs' => [ 'role' => 'alert' ] ] );
+	if ( ! $notices ) {
+		YSAdminNoticePartial::render( [ 'text' => $errors[ $error ], 'tone' => 'danger', 'attrs' => [ 'role' => 'alert' ] ] );
+		continue;
+	}
+	// 只有這次存檔回跳的錯誤跳浮出通知。讀取時偵測到的付款方式清單錯誤是頁面目前的狀態、不是這次操作的結果，網址上也沒有鍵可拿掉，
+	// 跳浮出通知會在每次重新整理、換分頁時再跳一次，所以只留紅字；同一碼也是存檔回跳的錯誤時照存檔錯誤處理（只顯示一次）。
+	if ( $saved_error === $error ) {
+		YSAdminNoticePartial::feedback( [ 'text' => $errors[ $error ], 'tone' => 'danger', 'query_keys' => [ 'settings_error' ] ] );
+	}
+	$slot = '';
+	foreach ( $error_sections[ $error ] ?? [] as $candidate ) {
+		if ( 'status' === $candidate || ( $tab === $section_tabs[ $candidate ] && ! empty( $settings['enabled'] ) ) ) {
+			$slot = $candidate;
+			break;
+		}
+	}
+	$error_lines[ $slot ][] = $errors[ $error ];
 }
 if ( class_exists( ProviderMaintenanceLock::class ) && ProviderMaintenanceLock::crashed_flag_present() ) {
-	YSAdminNoticePartial::render( [ 'text' => __( '上一次儲存綠界設定沒有完成，綠界作業（建單、查詢、回呼、列印）目前都暫停。請在 API 設定頁重新輸入每一組 MerchantID、HashKey 和 HashIV，沒有使用的那一組勾選「清除此組憑證」，再儲存一次；儲存成功後就會恢復。', 'ys-cart-ecpay' ), 'tone' => 'danger', 'attrs' => [ 'role' => 'alert' ] ] );
+	$crashed = __( '上一次儲存綠界設定沒有完成，綠界作業（建單、查詢、回呼、列印）目前都暫停。請在 API 設定頁重新輸入每一組 MerchantID、HashKey 和 HashIV，沒有使用的那一組勾選「清除此組憑證」，再儲存一次；儲存成功後就會恢復。', 'ys-cart-ecpay' );
+	if ( $notices ) {
+		// 鎖定是頁面目前的狀態：原位紅字，不跳浮出通知。
+		YSAdminNoticePartial::line( [ 'text' => $crashed, 'tone' => 'danger' ] );
+	} else {
+		YSAdminNoticePartial::render( [ 'text' => $crashed, 'tone' => 'danger', 'attrs' => [ 'role' => 'alert' ] ] );
+	}
 }
 $core_upgrade = class_exists( CoreShippingContract::class ) ? CoreShippingContract::upgrade_notice() : '';
 if ( '' !== $core_upgrade ) {
@@ -88,11 +166,12 @@ YSAdminFormPartial::render( [
 	'id' => 'ys-cart-ecpay-settings-form',
 	'action' => admin_url( 'admin-post.php' ),
 	'hidden' => [ 'action' => 'ys_cart_ecpay_save_settings', 'ys_ec_ecpay_tab' => $tab ],
-	'body' => static function () use ( $settings, $nonce_action, $tab, $section, $copy, $field, $toggle, $credentials ): void {
+	'body' => static function () use ( $settings, $nonce_action, $tab, $section, $copy, $field, $toggle, $credentials, $red_lines, $error_lines ): void {
 		wp_nonce_field( $nonce_action );
+		$red_lines( $error_lines[''] ?? [] );
 		$section( __( '供應商狀態', 'ys-cart-ecpay' ), static function () use ( $settings, $toggle ): void {
 			$toggle( __( '啟用綠界 ECPay', 'ys-cart-ecpay' ), 'ys_ec_ecpay_enabled', ! empty( $settings['enabled'] ), __( '供應商啟用後，才會顯示並註冊對應的金流、物流方法。', 'ys-cart-ecpay' ), [ 'aria-controls' => 'ys-ec-ecpay-provider-settings', 'aria-expanded' => ! empty( $settings['enabled'] ) ? 'true' : 'false' ], 'ys-ec-ecpay-enabled' );
-		} );
+		}, false, false, $error_lines['status'] ?? [] );
 		YSAdminLayoutPartial::stack_open( [ 'id' => 'ys-ec-ecpay-provider-settings', 'attrs' => [ 'hidden' => empty( $settings['enabled'] ) ] ] );
 		if ( 'api' === $tab ) {
 			$section( __( '交易模式', 'ys-cart-ecpay' ), static function () use ( $settings, $copy, $field ): void {
@@ -128,12 +207,15 @@ YSAdminFormPartial::render( [
 				$copy( __( '與本站訂閱模組的對接流程尚未實作。', 'ys-cart-ecpay' ) );
 				$copy( __( '另有「信用卡幕後授權」（卡號由本站直接傳送給綠界）需通過 PCI-DSS SAQ-D 認證，本外掛不支援、也不規劃支援。', 'ys-cart-ecpay' ) );
 				YSAdminSectionPartial::close( [ 'collapsible' => true ] );
-			} );
+			}, false, false, $error_lines['mode'] ?? [] );
 			YSAdminNoticePartial::render( [ 'text' => __( '更換金鑰會造成原本已綁定付款的用戶失效，請小心操作。進行中的付款與物流單也可能受影響。', 'ys-cart-ecpay' ), 'tone' => 'warning' ] );
 			$section( __( 'API 連線設定', 'ys-cart-ecpay' ), static function () use ( $settings, $credentials, $copy, $field ): void {
-				$credentials( 'payment', __( '金流測試模式', 'ys-cart-ecpay' ) );
-				$copy( ! empty( $settings['payment_test_mode'] ) ? __( '目前為測試環境：交易送往 payment-stage.ecpay.com.tw，不會真的扣款。請填綠界提供的測試商店代號與金鑰。', 'ys-cart-ecpay' ) : __( '目前為正式環境：交易送往 payment.ecpay.com.tw，會真實扣款。請確認填的是綠界核發的正式商店代號與金鑰。', 'ys-cart-ecpay' ) );
-				$copy( __( '共用此組的物流會一起套用上方金流的測試模式與商店設定。', 'ys-cart-ecpay' ) );
+				// 目前環境的說明是選項下的灰字（換選項時跟著換），不再依存檔狀態另外印一行。
+				// 跟核心自己的金流設定頁一樣，灰字只在選「測試環境」時出現；選「正式環境」沒有灰字。
+				$credentials( 'payment', __( '金流執行環境', 'ys-cart-ecpay' ), [
+					'1' => __( '目前為測試環境：交易送往 payment-stage.ecpay.com.tw，不會真的扣款。請填綠界提供的測試商店代號與金鑰。', 'ys-cart-ecpay' ),
+				] );
+				$copy( __( '共用此組的物流會一起套用上方金流的執行環境與商店設定。', 'ys-cart-ecpay' ) );
 				YSAdminSectionPartial::open( [ 'title' => __( '信用卡退款進階設定（選填）', 'ys-cart-ecpay' ), 'collapsible' => true ] );
 				$field( __( '商家檢查碼（選填）', 'ys-cart-ecpay' ), 'ys_ec_ecpay_payment_credit_check_code', [ 'input_type' => 'password', 'value' => '', 'attrs' => [ 'autocomplete' => 'new-password', 'placeholder' => ! empty( $settings['payment_credit_check_code_is_set'] ) ? __( '已儲存，留空不變更', 'ys-cart-ecpay' ) : '' ] ], __( '一般收款與儲存設定不需要，沒有可留空；外掛的信用卡退款查詢需要使用。', 'ys-cart-ecpay' ) );
 				$copy( __( '請至綠界後台「信用卡收單 → 信用卡授權資訊」查看。', 'ys-cart-ecpay' ) );
@@ -151,8 +233,8 @@ YSAdminFormPartial::render( [
 					// 不用 JS 時仍能填寫；既有 admin-settings.js 只在 separate 時展開並啟用。
 					YSAdminLayoutPartial::stack_open( [ 'id' => $id . '-fields' ] );
 					$copy( __( '獨立物流設定', 'ys-cart-ecpay' ) );
-					$credentials( $prefix, $label . ' — ' . __( '測試模式', 'ys-cart-ecpay' ) );
-					$toggle( __( '清除此組憑證', 'ys-cart-ecpay' ), 'ys_ec_ecpay_' . $prefix . '_clear', false, __( '勾選並儲存後，清除此組的測試模式與商店設定。', 'ys-cart-ecpay' ) );
+					$credentials( $prefix, $label . ' — ' . __( '執行環境', 'ys-cart-ecpay' ), [ '1' => __( '目前為測試環境，不會建立實際託運單。', 'ys-cart-ecpay' ) ] );
+					$toggle( __( '清除此組憑證', 'ys-cart-ecpay' ), 'ys_ec_ecpay_' . $prefix . '_clear', false, __( '勾選並儲存後，清除此組的執行環境與商店設定。', 'ys-cart-ecpay' ) );
 					YSAdminLayoutPartial::stack_close();
 				}
 				$b2c = 'disabled' !== (string) $settings['logistics_b2c_home_source_mode'];
@@ -165,7 +247,7 @@ YSAdminFormPartial::render( [
 					$field( __( '黑貓／郵局宅配使用', 'ys-cart-ecpay' ), 'ys_ec_ecpay_home_credential_family', [ 'type' => 'select', 'value' => $family, 'options' => [ 'b2c_home' => __( 'B2C／宅配這組', 'ys-cart-ecpay' ), 'c2c' => __( 'C2C 這組', 'ys-cart-ecpay' ) ] ], __( '黑貓／郵局宅配依綠界合約可能掛在 B2C 或 C2C 的商店代號下；兩組都有使用時，請依綠界實際為你開通宅配的那一組選擇。', 'ys-cart-ecpay' ) );
 					YSAdminSectionPartial::close( [ 'collapsible' => true ] );
 				}
-			} );
+			}, false, false, $error_lines['logistics'] ?? [] );
 		}
 		if ( 'payment' === $tab ) {
 			$section( __( '金流方式', 'ys-cart-ecpay' ), static function () use ( $settings, $toggle, $field, $copy ): void {
@@ -183,7 +265,7 @@ YSAdminFormPartial::render( [
 				$copy( __( '綠界規則：若廠商未開通所選期數，交易會自動改為信用卡一次付清。這是一筆看起來成功的交易，消費者卻沒有分到期。本外掛會比對綠界回報的實際期數，落回一次付清時在訂單的付款紀錄留下標記並寫入錯誤日誌。', 'ys-cart-ecpay' ) );
 				$copy( __( '綠界規則：分期不可與紅利折抵、定期定額同時設定；銀聯卡不支援分期；卡號判定為簽帳金融卡時綠界會擋下分期交易。', 'ys-cart-ecpay' ) );
 				YSAdminSectionPartial::close( [ 'collapsible' => true ] );
-			} );
+			}, false, false, $error_lines['payment_methods'] ?? [] );
 		}
 		if ( 'shipping' === $tab ) {
 			$section( __( '寄件人資料', 'ys-cart-ecpay' ), static function () use ( $settings, $field ): void {
@@ -201,7 +283,7 @@ YSAdminFormPartial::render( [
 				$copy( __( '運費、免運門檻與排序由 YS CART 物流設定管理。', 'ys-cart-ecpay' ) );
 				YSAdminTextPartial::render( [ 'text' => __( '前往物流設定', 'ys-cart-ecpay' ), 'href' => (string) $settings['shipping_settings_url'], 'tone' => 'primary' ] );
 				$copy( __( '貨到付款是否代收，由訂單實際的付款方式決定，不需要（也不能）在這裡另外開關。', 'ys-cart-ecpay' ) );
-			} );
+			}, false, false, $error_lines['shipping_methods'] ?? [] );
 		}
 		if ( 'diagnostics' === $tab ) {
 			$section( __( '回呼網址', 'ys-cart-ecpay' ), static function () use ( $settings ): void {

@@ -57,6 +57,7 @@ namespace {
 	$GLOBALS['v076_requests']      = [];
 	$GLOBALS['v076_payloads']      = [];
 	$GLOBALS['v076_state_at_send'] = [];
+	$GLOBALS['v076_reference_at_send'] = [];
 
 	/**
 	 * 綠界替身：解開 production EcpgClient 實際送出的 Data，記下送出當下的 dispatch 狀態，
@@ -72,6 +73,7 @@ namespace {
 		$GLOBALS['v076_requests'][]      = [ 'url' => $url, 'args' => $args ];
 		$GLOBALS['v076_payloads'][]      = $payload;
 		$GLOBALS['v076_state_at_send'][] = is_array( $stored ) ? ( $stored['ys_payment_dispatch']['state'] ?? null ) : null;
+		$GLOBALS['v076_reference_at_send'][] = $GLOBALS['wpdb']->reference;
 		$data = [
 			'RtnCode'    => 0,
 			'RtnMsg'     => '請進行 3D 驗證',
@@ -94,9 +96,33 @@ namespace {
 
 	/** v063 AttemptSeamWpdb 的同形副本（多一欄 subscription_period_key）：status 與純量欄當 CAS 前像，成功後回寫 SET 的純量欄。 */
 	final class V076RenewalWpdb extends PaymentDetailWpdbAdapter {
-		private const SCALARS = [ 'gateway_id', 'payment_method', 'gateway_trade_no', 'currency', 'subscription_period_key' ];
+		private const SCALARS = [ 'gateway_id', 'payment_method', 'gateway_trade_no', 'currency', 'subscription_period_key', 'order_number' ];
+
+		public string $reference = '';
+		public bool $reference_writable = true;
+		public int $reference_write_attempts = 0;
+
+		public function get_results( string $sql ): array {
+			if ( ! preg_match( "/FROM wp_ys_ec_order_payment_reference_index .*r\.provider = BINARY 'ecpay' AND r\.reference = BINARY '([A-Za-z0-9]+)' LIMIT 2/s", $sql, $match ) ) {
+				throw new \RuntimeException( 'Expected indexed reference lookup.' );
+			}
+			return $match[1] === $this->reference ? [ (object) ( [ 'id' => 501, 'payment_detail' => $this->value ] + $this->columns ) ] : [];
+		}
 
 		public function query( string $sql ): int|false {
+			if ( preg_match( "/INSERT INTO wp_ys_ec_order_payment_reference_index .*SELECT 'ecpay', '([A-Za-z0-9]+)', id .*WHERE id = 501/s", $sql, $index ) ) {
+				++$this->reference_write_attempts;
+				if ( ! $this->reference_writable ) {
+					$this->last_error = 'fixture reference index failure';
+					return false;
+				}
+				$detail = json_decode( (string) $this->value, true );
+				if ( ! \YangSheep\Ecommerce\Services\Payment\YSPaymentMerchantTradeNo::issued( $detail, 'ecpay', $index[1] ) ) {
+					return 0;
+				}
+				$this->reference = $index[1];
+				return 1;
+			}
 			if ( preg_match( "/AND\\s+(?:BINARY\\s+)?status\\s*=\\s*(?:BINARY\\s+)?'([^']*)'/i", $sql, $status )
 				&& $status[1] !== (string) ( $this->columns['status'] ?? '' ) ) {
 				return 0;
@@ -338,6 +364,14 @@ namespace {
 	require_once $core . '/src/Gateways/YSSubscriptionGatewayCapability.php';
 	require_once $core . '/src/Services/Payment/YSPaymentDetailResult.php';
 	require_once $core . '/src/Services/Payment/YSPaymentAttempt.php';
+	$detail_json = $core . '/src/Services/Payment/YSPaymentDetailJson.php';
+	if ( is_file( $detail_json ) ) {
+		require_once $detail_json;
+	}
+	$reference_service = $core . '/src/Services/Payment/YSPaymentMerchantTradeNo.php';
+	if ( is_file( $reference_service ) ) {
+		require_once $reference_service;
+	}
 	require_once $core . '/src/Services/Payment/YSPaymentDispatch.php';
 	require_once $core . '/src/Services/Payment/YSPaymentDetailStore.php';
 	require_once $core . '/src/Services/Payment/YSPaymentEffects.php';
@@ -389,6 +423,7 @@ namespace {
 	$db         = new V076RenewalWpdb();
 	$db->columns = [
 		'status'                  => 'pending',
+		'order_number'            => 'YS-501',
 		'gateway_id'              => $gateway_id,
 		'payment_method'          => $gateway_id,
 		'gateway_trade_no'        => '',
@@ -398,6 +433,8 @@ namespace {
 	];
 	$db->value = wp_json_encode( [ 'type' => 'subscription_renewal', 'subscription_id' => 41, 'period_key' => $period_key ] );
 	$GLOBALS['wpdb'] = $db;
+	$blocked_db = clone $db;
+	$blocked_db->reference_writable = false;
 	$subscription = (object) [ 'id' => 41, 'customer_id' => 7, 'user_id' => 70, 'card_id' => 31, 'gateway_id' => $gateway_id ];
 	YSSubscription::$subscription = $subscription;
 	YSCreditCard::$authority      = [ 'card_id' => 31, 'raw_token' => $bind_card, 'token_hash' => $token_hash ];
@@ -410,7 +447,8 @@ namespace {
 	$after_first = is_array( $after_first ) ? $after_first : [];
 	$record      = Dispatch::current( $after_first );
 	$op_key      = (string) ( $record['operation_key'] ?? '' );
-	$expected_mtn = 'YS' . strtoupper( substr( hash( 'sha256', $op_key ), 0, 18 ) );
+	$indexed = is_callable( [ \YangSheep\Ecommerce\Services\Payment\YSPaymentMerchantTradeNo::class, 'index_issued_reference' ] );
+	$expected_mtn = $indexed ? 'YS501' : 'YS' . strtoupper( substr( hash( 'sha256', $op_key ), 0, 18 ) );
 	$payload     = $GLOBALS['v076_payloads'][0] ?? null;
 	$recon_logs  = array_values( array_filter( YSLogger::$entries, static fn ( array $e ): bool => 'error' === $e[0] && 'provider_result_indeterminate' === ( $e[3]['reason'] ?? null ) ) );
 
@@ -434,8 +472,9 @@ namespace {
 			&& $bind_card === ( $payload['BindCardID'] ?? null )
 			&& 0 === ( $payload['Need3D'] ?? null )
 			&& $expected_mtn === ( $payload['OrderInfo']['MerchantTradeNo'] ?? null )
+			&& ( ! $indexed || [ $expected_mtn ] === $GLOBALS['v076_reference_at_send'] )
 			&& 100 === ( $payload['OrderInfo']['TotalAmount'] ?? null ),
-		'E2 exactly one CreatePaymentWithCardID was sent, after Core durably marked the dispatch submitted; payload is the bound card with Need3D=0 and the attempt-derived MerchantTradeNo',
+		'E2 exactly one CreatePaymentWithCardID followed the committed dispatch and reference index; payload has the bound card, Need3D=0 and the saved MerchantTradeNo',
 		[ 'requests' => count( $GLOBALS['v076_requests'] ), 'state_at_send' => $GLOBALS['v076_state_at_send'] ]
 	);
 	$assert(
@@ -483,6 +522,17 @@ namespace {
 		'E6 a dunning retry (is_retry=true) of the same order is blocked the same way: still exactly one provider call',
 		[ 'result' => $third, 'requests' => count( $GLOBALS['v076_requests'] ) ]
 	);
+
+	if ( $indexed ) {
+		$GLOBALS['wpdb'] = $blocked_db;
+		$blocked = Coordinator::charge( 41, $subscription, 501, $gateway, 100.0 );
+		$assert(
+			1 === $blocked_db->reference_write_attempts && '' === $blocked_db->reference
+				&& false === ( $blocked['success'] ?? null ) && 1 === count( $GLOBALS['v076_requests'] ),
+			'E7 unconfirmed reference index write never sends an ECPG renewal charge',
+			$blocked
+		);
+	}
 
 	echo "\nv076 ECPG renewal indeterminate core pair: {$pass} PASS / {$fail} FAIL\n";
 	exit( $fail > 0 || 0 === $pass ? 1 : 0 );

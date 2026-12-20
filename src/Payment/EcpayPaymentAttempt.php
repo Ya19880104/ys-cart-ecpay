@@ -8,6 +8,7 @@ defined( 'ABSPATH' ) || exit;
 use YangSheep\Ecommerce\Services\Payment\YSBankTransferMethodId;
 use YangSheep\Ecommerce\Services\Payment\YSPaymentAttempt;
 use YangSheep\Ecommerce\Services\Payment\YSPaymentDispatch;
+use YangSheep\Ecommerce\Services\Payment\YSPaymentMerchantTradeNo;
 use YangSheep\Ecommerce\Services\Payment\YSPaymentDetailStore;
 use YangSheep\Ecommerce\Models\YSOrder;
 use YangSheep\YSCartEcpay\Support\EcpayAmount;
@@ -655,6 +656,8 @@ final class EcpayPaymentAttempt {
 					|| '' === $merchant_id
 					|| '' === $operation_key
 					|| '' === $dispatch_token
+					|| ( is_callable( [ YSPaymentMerchantTradeNo::class, 'index_issued_reference' ] )
+						&& ! YSPaymentMerchantTradeNo::issued( $detail, 'ecpay', $merchant_trade_no ) )
 					|| ! self::modern_dispatch_matches(
 						$detail,
 						$order_id,
@@ -705,6 +708,64 @@ final class EcpayPaymentAttempt {
 			'pending',
 			[ 'gateway_id', 'payment_method', 'currency', 'total' ]
 		);
+	}
+
+	/** @return array{number:string,fallback:bool} */
+	public static function reserve_merchant_trade_no( int $order_id, string $gateway_id, string $order_number, string $legacy ): array {
+		$operation = YSPaymentDispatch::current_operation_key();
+		$token     = (string) ( YSPaymentDispatch::current_token() ?? '' );
+		$selected  = [ 'number' => '', 'fallback' => false ];
+		$result    = OrderPaymentDetail::mutate(
+			$order_id,
+			static function ( array $detail, int $round, &$decision, ?object $row = null ) use (
+				$order_id, $gateway_id, $order_number, $legacy, $operation, $token, &$selected
+			): ?array {
+				unset( $round );
+				if ( $order_id <= 0 || ! self::fresh_gateway_row_can_bind( $row, $gateway_id )
+					|| ( $row->order_number ?? null ) !== $order_number
+					|| ! self::modern_dispatch_matches( $detail, $order_id, $gateway_id, $operation, $token, [
+						YSPaymentDispatch::STATE_RESERVED, YSPaymentDispatch::STATE_SUBMITTED, YSPaymentDispatch::STATE_INDETERMINATE,
+					] ) ) {
+					$decision = YSPaymentDetailStore::STALE;
+					return null;
+				}
+
+				$attempt = YSPaymentAttempt::current( $detail );
+				$number = '';
+				if ( $operation === ( $detail['ecpay_operation_key'] ?? null ) ) {
+					$number = '' !== $attempt['id'] ? $attempt['id'] : (string) ( $detail['ecpay_merchant_trade_no'] ?? $detail['mer_trade_no'] ?? '' );
+				}
+				$fallback = false;
+				if ( '' === $number ) {
+					$number = YSPaymentMerchantTradeNo::for_issue( $detail, $order_number, 'ecpay', $operation, 20, 'S' );
+					if ( '' === $number ) {
+						$number = $legacy;
+					}
+					$fallback = hash_equals( $legacy, $number );
+				}
+				if ( ! self::canonical_merchant_trade_no( $number )
+					|| ( '' !== $attempt['id'] && ! hash_equals( $attempt['id'], $number ) )
+					|| ! self::compatible_root_value( $detail, 'mer_trade_no', $number )
+					|| ! self::compatible_root_value( $detail, 'ecpay_merchant_trade_no', $number )
+					|| ! self::compatible_root_value( $detail, 'ecpay_operation_key', $operation )
+					|| ! YSPaymentMerchantTradeNo::remember( $detail, 'ecpay', $operation, $number ) ) {
+					$decision = YSPaymentDetailStore::STALE;
+					return null;
+				}
+				$selected = [ 'number' => $number, 'fallback' => $fallback ];
+				return $detail;
+			},
+			null,
+			true,
+			[],
+			'pending',
+			[ 'gateway_id', 'payment_method', 'order_number' ]
+		);
+		if ( ! $result->is_persisted() || '' === $selected['number']
+			|| ! YSPaymentMerchantTradeNo::index_issued_reference( $order_id, 'ecpay', $selected['number'] ) ) {
+			return [ 'number' => '', 'fallback' => false ];
+		}
+		return $selected;
 	}
 
 	/**
@@ -833,6 +894,10 @@ final class EcpayPaymentAttempt {
 		if ( ! self::canonical_merchant_trade_no( $merchant_trade_no ) ) {
 			return false;
 		}
+		if ( is_callable( [ YSPaymentMerchantTradeNo::class, 'issued' ] )
+			&& YSPaymentMerchantTradeNo::issued( $detail, 'ecpay', $merchant_trade_no ) ) {
+			return true;
+		}
 		if ( self::root_aliases_match( $detail, $merchant_trade_no ) ) {
 			return true;
 		}
@@ -853,6 +918,47 @@ final class EcpayPaymentAttempt {
 			}
 		}
 		return false;
+	}
+
+	/** 只採與查找編號相符的綠界付款嘗試時間。 */
+	public static function legacy_attempt_started_at( array $detail, int $order_id, string $number, bool $include_history ): ?string {
+		if ( self::root_aliases_match( $detail, $number ) ) {
+			return self::exact_attempt_started_at( YSPaymentAttempt::current( $detail ), $detail, $order_id, $number );
+		}
+		if ( ! $include_history ) {
+			return null;
+		}
+		foreach ( self::history_entries( $detail ) as $entry ) {
+			$fields = is_array( $entry['fields'] ?? null ) ? $entry['fields'] : [];
+			if ( ! self::root_aliases_match( $fields, $number ) ) {
+				continue;
+			}
+			$attempt = is_array( $entry['attempt'] ?? null ) ? $entry['attempt'] : [];
+			$started_at = self::exact_attempt_started_at( $attempt, $fields, $order_id, $number );
+			if ( null !== $started_at ) {
+				return $started_at;
+			}
+		}
+		return null;
+	}
+
+	private static function exact_attempt_started_at( array $attempt, array $fields, int $order_id, string $number ): ?string {
+		$started_at = $attempt['started_at'] ?? null;
+		if ( 'ecpay' !== ( $attempt['provider'] ?? null ) || ! self::mysql_time( $started_at ) ) {
+			return null;
+		}
+		$attempt_id = $attempt['id'] ?? null;
+		if ( $number === $attempt_id ) {
+			return $started_at;
+		}
+		// 舊資料若沒填付款嘗試 ID，只用已存的派送身分核對同一次嘗試。
+		if ( '' === $attempt_id && $order_id > 0 ) {
+			$operation = YSPaymentDispatch::operation_key( $order_id, $attempt );
+			if ( '' !== $operation && $operation === ( $fields['ecpay_operation_key'] ?? null ) ) {
+				return $started_at;
+			}
+		}
+		return null;
 	}
 
 	/**
@@ -958,6 +1064,183 @@ final class EcpayPaymentAttempt {
 			}
 		}
 		return false;
+	}
+
+	/**
+	 * 已被取代的付款嘗試入帳（核心 3.0.6 YSPaymentLifecycleService::credit_superseded_payment()）的身分。
+	 *
+	 * 成立要兩件事都證明在這一份付款明細上：
+	 *   - 不是目前那一次：目前付款嘗試的 id、根層 mer_trade_no、ecpay_merchant_trade_no 都不是這個送出編號；
+	 *   - 付款嘗試歷史裡有一筆身分相符（語意同 historical_callback_matches()：送出編號、provider ecpay、付款方式是綠界的、
+	 *     建單金額〔舊的歸檔項目沒有時比訂單總額〕、商店代號、環境）。付款方式取那一筆的 payment_method，沒有就取歸檔的付款嘗試；
+	 *     兩者都有而不同就不算。同一個送出編號有幾筆時取最新的一筆。
+	 * 回傳的 fields 是那一筆的綠界欄位（純量；不帶核心自己的 mer_trade_no，也不帶 ecpay_operation_key：它屬於那一次的派送紀錄，
+	 * 入帳後核心開的是新的派送），再補上已證明的事實。只讀，不寫。
+	 *
+	 * @param array<string,mixed> $detail
+	 * @return array{gateway_id:string,merchant_trade_no:string,charged_amount:int,merchant_id:string,environment:string,fields:array<string,scalar>}|null
+	 */
+	public static function superseded_credit_claim(
+		object $order,
+		array $detail,
+		string $merchant_trade_no,
+		int $received_amount,
+		string $merchant_id,
+		string $environment
+	): ?array {
+		if ( ! self::canonical_merchant_trade_no( $merchant_trade_no )
+			|| $received_amount <= 0
+			|| '' === $merchant_id
+			|| ! in_array( $environment, [ 'stage', 'live' ], true )
+			|| self::is_current_merchant_trade_no( $detail, $merchant_trade_no ) ) {
+			return null;
+		}
+		$entry = self::superseded_history_entry( $detail, $merchant_trade_no, $received_amount, $merchant_id, $environment, self::legacy_order_amount( $order ) );
+		if ( null === $entry ) {
+			return null;
+		}
+		$fields = [];
+		foreach ( self::HISTORY_KEYS as $key ) {
+			if ( 'mer_trade_no' !== $key && 'ecpay_operation_key' !== $key
+				&& array_key_exists( $key, $entry['fields'] ) && is_scalar( $entry['fields'][ $key ] ) ) {
+				$fields[ $key ] = $entry['fields'][ $key ];
+			}
+		}
+		return [
+			'gateway_id'        => $entry['gateway_id'],
+			'merchant_trade_no' => $merchant_trade_no,
+			'charged_amount'    => $received_amount,
+			'merchant_id'       => $merchant_id,
+			'environment'       => $environment,
+			'fields'            => array_replace( $fields, [
+				'ecpay_merchant_trade_no' => $merchant_trade_no,
+				'ecpay_charged_amount'    => $received_amount,
+				'ecpay_merchant_id'       => $merchant_id,
+				'ecpay_environment'       => $environment,
+				'payment_provider'        => 'ecpay',
+				'payment_method'          => $entry['gateway_id'],
+			] ),
+		];
+	}
+
+	/**
+	 * 交給核心入帳的 guard：在核心這一次 CAS 讀到的最新付款明細與訂單列上重驗 superseded_credit_claim() 的同一件事
+	 * （不是目前那一次、歷史裡有身分相符的一筆），另要求那一筆的付款方式就是身分的那一個。沒有訂單列不認。
+	 *
+	 * @param array<string,mixed> $claim
+	 */
+	public static function superseded_credit_guard( array $claim ): callable {
+		return static function ( array $detail, ?object $fresh_row = null ) use ( $claim ): bool {
+			$mtn    = (string) ( $claim['merchant_trade_no'] ?? '' );
+			$amount = (int) ( $claim['charged_amount'] ?? 0 );
+			if ( ! is_object( $fresh_row )
+				|| ! self::canonical_merchant_trade_no( $mtn )
+				|| $amount <= 0
+				|| self::is_current_merchant_trade_no( $detail, $mtn ) ) {
+				return false;
+			}
+			$entry = self::superseded_history_entry(
+				$detail,
+				$mtn,
+				$amount,
+				(string) ( $claim['merchant_id'] ?? '' ),
+				(string) ( $claim['environment'] ?? '' ),
+				self::legacy_order_amount( $fresh_row )
+			);
+			return null !== $entry && hash_equals( (string) ( $claim['gateway_id'] ?? '' ), $entry['gateway_id'] );
+		};
+	}
+
+	/**
+	 * 交給核心入帳的規格（credit_superseded_payment() 的 $credit）。retire_keys：進行中那一次要歸檔的綠界欄位（歷史欄位扣掉核心自己的
+	 * mer_trade_no）；fields：身分的欄位，再以這次回呼的證據欄位覆蓋（只收綠界歷史欄位、純量值）。
+	 *
+	 * @param array<string,mixed> $claim
+	 * @param array<string,mixed> $evidence
+	 * @return array{provider:string,gateway_id:string,identity:string,currency:string,retire_keys:list<string>,fields:array<string,scalar>}
+	 */
+	public static function superseded_credit_spec( array $claim, array $evidence = [] ): array {
+		$fields = is_array( $claim['fields'] ?? null ) ? $claim['fields'] : [];
+		foreach ( $evidence as $key => $value ) {
+			if ( is_string( $key ) && 'mer_trade_no' !== $key && 'ecpay_operation_key' !== $key
+				&& in_array( $key, self::HISTORY_KEYS, true ) && is_scalar( $value ) ) {
+				$fields[ $key ] = $value;
+			}
+		}
+		return [
+			'provider'    => 'ecpay',
+			'gateway_id'  => (string) ( $claim['gateway_id'] ?? '' ),
+			'identity'    => (string) ( $claim['merchant_trade_no'] ?? '' ),
+			'currency'    => 'TWD',
+			'retire_keys' => array_values( array_diff( self::HISTORY_KEYS, [ 'mer_trade_no' ] ) ),
+			'fields'      => $fields,
+		];
+	}
+
+	/** 這個送出編號是不是目前那一次（目前付款嘗試的 id、根層兩個送出編號欄位任一個）。 */
+	private static function is_current_merchant_trade_no( array $detail, string $merchant_trade_no ): bool {
+		$attempt = class_exists( YSPaymentAttempt::class ) ? YSPaymentAttempt::current( $detail ) : [];
+		$id      = $attempt['id'] ?? null;
+		if ( is_string( $id ) && '' !== $id && hash_equals( $id, $merchant_trade_no ) ) {
+			return true;
+		}
+		foreach ( [ 'mer_trade_no', 'ecpay_merchant_trade_no' ] as $key ) {
+			if ( is_string( $detail[ $key ] ?? null ) && hash_equals( $detail[ $key ], $merchant_trade_no ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * 付款嘗試歷史裡（新到舊）第一筆身分相符的項目：送出編號、provider、付款方式、建單金額（沒有時比 $order_total）、商店代號、環境。
+	 *
+	 * @return array{gateway_id:string,fields:array<string,mixed>}|null
+	 */
+	private static function superseded_history_entry(
+		array $detail,
+		string $merchant_trade_no,
+		int $amount,
+		string $merchant_id,
+		string $environment,
+		int $order_total
+	): ?array {
+		if ( '' === $merchant_id || ! in_array( $environment, [ 'stage', 'live' ], true ) ) {
+			return null;
+		}
+		foreach ( array_reverse( self::history_entries( $detail ) ) as $entry ) {
+			$fields  = is_array( $entry['fields'] ?? null ) ? $entry['fields'] : [];
+			$attempt = is_array( $entry['attempt'] ?? null ) ? $entry['attempt'] : [];
+			if ( ! self::root_aliases_match( $fields, $merchant_trade_no ) ) {
+				continue;
+			}
+			if ( [] !== $attempt && ( 'ecpay' !== ( $attempt['provider'] ?? null )
+				|| ! self::canonical_gateway( (string) ( $attempt['gateway_id'] ?? '' ) ) ) ) {
+				continue;
+			}
+			$field_method   = $fields['payment_method'] ?? null;
+			$attempt_method = $attempt['gateway_id'] ?? null;
+			if ( null !== $field_method && ( ! is_string( $field_method ) || ! self::canonical_gateway( $field_method ) ) ) {
+				continue;
+			}
+			if ( is_string( $field_method ) && is_string( $attempt_method ) && ! hash_equals( $field_method, $attempt_method ) ) {
+				continue;
+			}
+			$gateway_id = is_string( $field_method ) ? $field_method : ( is_string( $attempt_method ) ? $attempt_method : '' );
+			if ( ! self::canonical_gateway( $gateway_id ) ) {
+				continue;
+			}
+			$amount_matches = array_key_exists( 'ecpay_charged_amount', $fields )
+				? self::required_positive_amount( $fields, 'ecpay_charged_amount', $amount )
+				: $order_total === $amount;
+			if ( $amount_matches
+				&& self::optional_exact( $fields, 'payment_provider', 'ecpay' )
+				&& self::optional_exact( $fields, 'ecpay_merchant_id', $merchant_id )
+				&& self::optional_exact( $fields, 'ecpay_environment', $environment ) ) {
+				return [ 'gateway_id' => $gateway_id, 'fields' => $fields ];
+			}
+		}
+		return null;
 	}
 
 	/** @param array<string,mixed> $claim */

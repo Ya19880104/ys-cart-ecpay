@@ -2,7 +2,7 @@
 
 Standalone ECPay provider plugin for YS CART.
 
-Current version: **0.5.14**
+Current version: **0.5.15**
 
 ## Features
 

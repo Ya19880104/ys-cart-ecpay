@@ -28,7 +28,7 @@ namespace YangSheep\YSCartEcpay\Support {
 namespace {
 	use YangSheep\YSCartEcpay\Payment\EcpayPaymentAttempt as Attempt;
 	use YangSheep\YSCartEcpay\Support\OrderPaymentDetail as Store;
-	// 整合 W5：本線 EcpayPaymentAttempt 的金額解析走 EcpayAmount（解析線）。
+	// 整合後：本線 EcpayPaymentAttempt 的金額解析走 EcpayAmount（解析線）。
 	require dirname( __DIR__, 2 ) . '/src/Support/EcpayAmount.php';
 	require dirname( __DIR__, 2 ) . '/src/Payment/EcpayPaymentAttempt.php';
 	$fail = 0; $count = 0;

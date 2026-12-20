@@ -248,13 +248,13 @@ namespace {
 			'k02-abnormal'          => ['status' => 'abnormal', 'gateway_trade_no' => 'LOCAL-TRADE-1', 'recorded' => 'true'],
 			'k02-state-unreadable'  => ['status' => 'refunded', 'gateway_trade_no' => 'LOCAL-TRADE-1', 'recorded' => 'true', 'core_detail' => ['_ys_payment_settlement' => ['broken']]],
 			'k02-row-other'         => ['status' => 'refunded', 'gateway_trade_no' => 'FIRST-TRADE', 'recorded' => 'true'],
-			// 整合 W5 A 件（終審 NOTIFY-FINAL 第 7 節第 7 點，K-04）：成功方向綁得上目前付款嘗試，核心以訂單已結束拒絕。
+			// 晚到付款整合（終審 NOTIFY-FINAL 第 7 節第 7 點，K-04）：成功方向綁得上目前付款嘗試，核心以訂單已結束拒絕。
 			'k04-cancelled'         => ['status' => 'cancelled', 'dispatch' => 'submitted'],
 			'k04-noted'             => ['status' => 'timeout', 'dispatch' => 'submitted', 'core_notify' => 'claim'],
 			'k04-template-missing'  => ['status' => 'timeout', 'dispatch' => 'submitted', 'core_notify' => 'note_only', 'template' => 'missing'],
 			'k04-replay'            => ['status' => 'timeout', 'dispatch' => 'submitted', 'detail' => ['ecpay_paid_after_close' => [['trade_no' => 'LOCAL-TRADE-1', 'amount' => 100, 'source' => 'ecpay_notify', 'attempt' => 'current_attempt']]]],
 			'k04-marker-fail'       => ['status' => 'timeout', 'dispatch' => 'submitted', 'marker_fail' => true],
-			// 整合 W5 A 件（第 7 節第 8 點，O-04）：延遲帳本收下的成功款。
+			// 晚到付款整合（第 7 節第 8 點，O-04）：延遲帳本收下的成功款。
 			'ledger-pending'        => ['status' => 'pending', 'late' => 'persisted'],
 			'ledger-paid-other'     => ['status' => 'processing', 'gateway_trade_no' => 'OTHER-TRADE', 'late' => 'persisted'],
 			'ledger-paid-same'      => ['status' => 'processing', 'gateway_trade_no' => 'LOCAL-TRADE-1', 'late' => 'persisted'],
@@ -369,7 +369,7 @@ namespace YangSheep\Ecommerce\Services\Payment {
 				$s    = &$GLOBALS['v079_state'];
 				$key  = hash('sha256', $source . '|' . $transaction);
 				$root = is_array($s['detail'][self::STATE_KEY] ?? null) ? $s['detail'][self::STATE_KEY] : [];
-				// 整合 W5（K-04）：核心 b571dfb 同一筆交易的事實已在就沿用、不再加備註也不再認領（:2378-2382）；替身照做。
+				// 晚到付款整合（K-04）：核心 b571dfb 同一筆交易的事實已在就沿用、不再加備註也不再認領（:2378-2382）；替身照做。
 				if (isset($root['paid_after_close'][$key])) {
 					\v079_event('core-paid-after-close-exists');
 					return false;
@@ -525,7 +525,7 @@ namespace YangSheep\YSCartEcpay\Payment {
 			return 'persisted' === $GLOBALS['v079_state']['late'] ? self::LATE_CALLBACK_PERSISTED : self::LATE_CALLBACK_NOT_LATE;
 		}
 
-		/** 整合 W5（終審 NOTIFY-FINAL 第 7 節第 8 點）：延遲帳本收下的成功款，從帳本證明的那一筆（這裡就是通知本身）。 */
+		/** 晚到付款整合（終審 NOTIFY-FINAL 第 7 節第 8 點）：延遲帳本收下的成功款，從帳本證明的那一筆（這裡就是通知本身）。 */
 		public static function historical_paid_notice_claim(object $order, array $detail, array $params, string $merchant_id, string $environment): ?array
 		{
 			unset($order, $detail);
@@ -1142,10 +1142,12 @@ namespace {
 	$cell('A-DUP-QUERY-AMOUNT 訂單已由他筆付清、查單金額不同：不寫，CRITICAL、500', 'dup-query-amount', $persist_fail,
 		array_merge($unbound_head, ['query:YS7TLOCAL', 'log:critical', 'http:500']),
 		static fn(array $p): bool => ['provider_query_mismatch'] === ($p['log:critical'] ?? null));
-	$cell('A-RECORD-REPLAY 已歸檔、同一筆已記錄：不查單、不寫，ACK', 'record-replay', $ok_body,
-		['late-probe', 'http:200']);
-	$cell('A-RECORD-REPLAY-UNBOUND 綁不上、同一筆已記錄 duplicate：不查單、不寫，ACK', 'record-replay-unbound', $ok_body,
-		array_merge($unbound_head, ['http:200']));
+	// 下面四格原本不發 late-success：紀錄已落盤、但沒有拿到這一次新增成功（重送早退、寫入當下並行的同一筆已記好、CAS 輸掉後重讀已記好）
+	// 時不通知核心，店家核對信永遠不會補寄。改成這一筆在晚到付款記錄裡就通知（核心以通知認領去重），所以多一個 late-success。
+	$cell('A-RECORD-REPLAY 已歸檔、同一筆已記錄：不查單、不寫，再通知核心一次，ACK', 'record-replay', $ok_body,
+		['late-probe', 'late-success', 'http:200']);
+	$cell('A-RECORD-REPLAY-UNBOUND 綁不上、同一筆已記錄 duplicate：不查單、不寫，再通知核心一次，ACK', 'record-replay-unbound', $ok_body,
+		array_merge($unbound_head, ['late-success', 'http:200']));
 	$cell('A-RECORD-FAIL 記錄寫不進去：CRITICAL、500', 'record-fail', $persist_fail,
 		['late-probe', 'query:YS7TLOCAL', 'marker-write-failed', 'log:critical', 'http:500']);
 	$cell('A-RECORD-CAS 查單期間訂單狀態變了（記錄釘進來時的狀態）：沒寫入、CRITICAL、500', 'record-cas', $persist_fail,
@@ -1158,11 +1160,11 @@ namespace {
 		['late-probe', 'query:YS7TLOCAL', 'marker-aborted', 'log:critical', 'http:500']);
 	$cell('A-RECORD-UNREADABLE-MAP 記錄欄位是物件形狀（不是 list）：不覆寫、不加備註，CRITICAL、500', 'record-unreadable-map', $persist_fail,
 		['late-probe', 'query:YS7TLOCAL', 'marker-aborted', 'log:critical', 'http:500']);
-	$cell('A-RECORD-CONCURRENT 寫入當下重讀到並行的重送已記錄同一筆：不重複記錄、不重複備註，ACK', 'record-concurrent', $ok_body,
-		['late-probe', 'query:YS7TLOCAL', 'marker-write:pending', 'log:critical', 'http:200'],
+	$cell('A-RECORD-CONCURRENT 寫入當下重讀到並行的重送已記錄同一筆：不重複記錄、不重複備註，通知核心，ACK', 'record-concurrent', $ok_body,
+		['late-probe', 'query:YS7TLOCAL', 'marker-write:pending', 'late-success', 'log:critical', 'http:200'],
 		static fn(array $p): bool => 'null' === ($p['marker-write:pending'][0] ?? ''));
-	$cell('A-RECORD-CONFLICT-REPLAY 這次 CAS 輸掉，重讀已記錄的同筆付款，只 ACK', 'record-conflict-replay', $ok_body,
-		['late-probe', 'query:YS7TLOCAL', 'core-note', 'cas-conflict', 'marker-write:pending', 'log:critical', 'http:200']);
+	$cell('A-RECORD-CONFLICT-REPLAY 這次 CAS 輸掉，重讀已記錄的同筆付款：不重複記錄，通知核心，ACK', 'record-conflict-replay', $ok_body,
+		['late-probe', 'query:YS7TLOCAL', 'core-note', 'cas-conflict', 'marker-write:pending', 'late-success', 'log:critical', 'http:200']);
 	$cell('A-RECORD-FAILED-CAS 產生新紀錄後寫入仍失敗，不發通知並要求重送', 'record-failed-cas', $persist_fail,
 		['late-probe', 'query:YS7TLOCAL', 'core-note', 'marker-write-failed', 'log:critical', 'http:500']);
 	$cell('A-RECORD-NO-LISTENER 核心沒有登記監聽器，仍留完整記錄並 ACK', 'record-no-listener', $ok_body,
@@ -1295,36 +1297,36 @@ namespace {
 	$ok = [true, true, true, true] === array_values($checks);
 	$assert($ok, 'A-K02-LOG-LEVEL 原付款重送記 info（同一筆付款重送、已確認為原付款、無需處理），沒有 CRITICAL、沒有人工處理或退款字樣；不確定、確定重複、已付款的可能重複付款照舊 CRITICAL 與人工處理／退款字樣' . ($ok ? '' : ' -- ' . json_encode([$checks, $replay_r['messages']], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)));
 
-	// 整合 W5 A 件（終審 NOTIFY-FINAL 第 7 節第 7、8 點，W5-CR-3／CR-6）：W5 在這兩條路呼叫自己的店家提醒、核心沒認領就 500；
+	// 晚到付款整合（終審 NOTIFY-FINAL 第 7 節第 7、8 點，CR-3／CR-6）：整合前在這兩條路呼叫自己的店家提醒、核心沒認領就 500；
 	// 換成本線語意：一筆款一則外掛備註（核心已寫就只加補充說明）、信沒寄出照樣 ACK＋後台提示，只有記號／記錄沒落盤才 500。
-	echo "## W5 integration cells (K-04 / O-04)\n";
+	echo "## late-paid integration cells (K-04 / O-04)\n";
 	$current_head = ['late-probe', 'claim:success', 'mark_paid:webhook_ecpay_notify', 'guard:success'];
-	$cell('W5-K04-CANCELLED 綁得上目前付款嘗試、核心以已取消拒絕：交核心通知、留記號（current_attempt）＋外掛完整備註、CRITICAL、核心沒認領＝備註接店家信沒寄出的說明（not_notified），ACK（不是 500）', 'k04-cancelled', $ok_body,
+	$cell('K04-CANCELLED 綁得上目前付款嘗試、核心以已取消拒絕：交核心通知、留記號（current_attempt）＋外掛完整備註、CRITICAL、核心沒認領＝備註接店家信沒寄出的說明（not_notified），ACK（不是 500）', 'k04-cancelled', $ok_body,
 		$mailed(array_merge($current_head, ['core-refused:cancelled', 'policy-notify', 'core-note', 'notes-write', 'marker-write:cancelled', 'log:critical'], $mail_tail, ['http:200'])),
 		static fn(array $p): bool => $marker_entry('current_attempt') === $json($p['marker-write:cancelled'][0] ?? '') && $closed_note_ok($p, false) && $mail_ok($p, 'not_notified'));
-	$cell('W5-K04-NOTED 核心拒絕時已自己通知並認領：外掛再呼叫核心通知不重寫（冪等），只加一則補充說明（核心 1＋外掛 1），不接店家信沒寄出的說明，ACK', 'k04-noted', $ok_body,
+	$cell('K04-NOTED 核心拒絕時已自己通知並認領：外掛再呼叫核心通知不重寫（冪等），只加一則補充說明（核心 1＋外掛 1），不接店家信沒寄出的說明，ACK', 'k04-noted', $ok_body,
 		array_merge($current_head, ['core-refused:timeout', 'policy-notify', 'core-paid-after-close', 'policy-notify', 'core-paid-after-close-exists', 'core-note', 'notes-write', 'marker-write:timeout', 'log:critical', 'http:200']),
 		static fn(array $p): bool => $supplement_ok($p, false) && $marker_entry('current_attempt') === $json($p['marker-write:timeout'][0] ?? ''));
-	$cell('W5-K04-TEMPLATE-MISSING 範本不存在（核心寫了事實與備註、沒有認領）：補充說明接範本不存在的說明（template_missing），ACK（不是 500）', 'k04-template-missing', $ok_body,
+	$cell('K04-TEMPLATE-MISSING 範本不存在（核心寫了事實與備註、沒有認領）：補充說明接範本不存在的說明（template_missing），ACK（不是 500）', 'k04-template-missing', $ok_body,
 		$mailed(array_merge($current_head, ['core-refused:timeout', 'policy-notify', 'core-paid-after-close', 'policy-notify', 'core-paid-after-close-exists', 'core-note', 'notes-write', 'marker-write:timeout', 'log:critical'], $mail_tail, ['http:200'])),
 		static fn(array $p): bool => $supplement_ok($p, false) && $mail_ok($p, 'template_missing'));
-	$cell('W5-K04-REPLAY 同一筆已留記號：不再交核心、不寫、不記 log，ACK', 'k04-replay', $ok_body,
+	$cell('K04-REPLAY 同一筆已留記號：不再交核心、不寫、不記 log，ACK', 'k04-replay', $ok_body,
 		array_merge($current_head, ['core-refused:timeout', 'http:200']));
-	$cell('W5-K04-MARKER-FAIL 記號沒落盤：CRITICAL、500（只有錢的紀錄沒寫好才 500）', 'k04-marker-fail', $persist_fail,
+	$cell('K04-MARKER-FAIL 記號沒落盤：CRITICAL、500（只有錢的紀錄沒寫好才 500）', 'k04-marker-fail', $persist_fail,
 		array_merge($current_head, ['core-refused:timeout', 'policy-notify', 'marker-write-failed', 'log:critical', 'http:500']));
-	$cell('W5-LEDGER-PENDING 延遲帳本收下、訂單還在等另一次付款：不查單、記錄 open_order＋訂單備註、CRITICAL，ACK', 'ledger-pending', $ok_body,
+	$cell('LEDGER-PENDING 延遲帳本收下、訂單還在等另一次付款：不查單、記錄 open_order＋訂單備註、CRITICAL，ACK', 'ledger-pending', $ok_body,
 		['late-probe', 'historical-claim', 'core-note', 'late-record:pending', 'notes-write', 'log:critical', 'log:warning', 'http:200'],
 		static fn(array $p): bool => $late_entry('archived_attempt', 'open_order') === $json($p['late-record:pending'][0] ?? '')
 			&& $note_ok($p, '等待另一次付款') && ['order_open_with_another_attempt'] === ($p['log:critical'] ?? null));
-	$cell('W5-LEDGER-PAID-OTHER 延遲帳本收下、訂單已由另一筆付清：記錄 duplicate＋訂單備註、CRITICAL 寫重複付款，ACK', 'ledger-paid-other', $ok_body,
+	$cell('LEDGER-PAID-OTHER 延遲帳本收下、訂單已由另一筆付清：記錄 duplicate＋訂單備註、CRITICAL 寫重複付款，ACK', 'ledger-paid-other', $ok_body,
 		['late-probe', 'historical-claim', 'core-note', 'late-record:processing', 'notes-write', 'log:critical-duplicate', 'log:warning', 'http:200'],
 		static fn(array $p): bool => $late_entry('archived_attempt', 'duplicate') === $json($p['late-record:processing'][0] ?? '')
 			&& $note_ok($p, '重複付款') && ['order_paid_by_another_attempt'] === ($p['log:critical-duplicate'] ?? null));
-	$cell('W5-LEDGER-PAID-SAME 延遲帳本收下、訂單列記的就是這一筆：重送，不寫，ACK', 'ledger-paid-same', $ok_body,
+	$cell('LEDGER-PAID-SAME 延遲帳本收下、訂單列記的就是這一筆：重送，不寫，ACK', 'ledger-paid-same', $ok_body,
 		['late-probe', 'historical-claim', 'log:warning', 'http:200']);
-	$cell('W5-LEDGER-REPLAY 延遲帳本收下、同一筆已留記號：不交核心、不寫，ACK', 'ledger-replay', $ok_body,
+	$cell('LEDGER-REPLAY 延遲帳本收下、同一筆已留記號：不交核心、不寫，ACK', 'ledger-replay', $ok_body,
 		['late-probe', 'historical-claim', 'log:warning', 'http:200']);
-	$cell('W5-LEDGER-MARKER-FAIL 延遲帳本收下、訂單已結束、記號沒落盤：CRITICAL、500', 'ledger-marker-fail', $persist_fail,
+	$cell('LEDGER-MARKER-FAIL 延遲帳本收下、訂單已結束、記號沒落盤：CRITICAL、500', 'ledger-marker-fail', $persist_fail,
 		['late-probe', 'historical-claim', 'policy-notify', 'marker-write-failed', 'log:critical', 'http:500']);
 	// 可重試的拒絕（核心寫入失敗）不是「訂單已結束」的定論：不交核心通知、不留記號與備註、不提示，照一般流程 500 讓綠界重送。
 	// 少了這個條件，會先寫下「系統沒有把訂單改回已付款」的備註，重送時核心卻可能把訂單推成已付款。
@@ -1398,7 +1400,7 @@ namespace {
 		['late-probe', 'log:warning', 'http:200']);
 	$cell('P-UNBOUND-FAILURE 綁不上的失敗通知：照舊零寫入、ACK', 'ctl-unbound-failure', $ok_body,
 		['late-probe', 'claim:failure', 'log:warning', 'http:200']);
-	// 具名的期望變更（整合 W5 A 件；終審 NOTIFY-FINAL 第 7 節第 8 點、W5-CR-3，O-04）：原本「照舊 ACK，不再往下走」（零寫入、只有 warning）。
+	// 具名的期望變更（晚到付款整合；終審 NOTIFY-FINAL 第 7 節第 8 點、CR-3，O-04）：原本「照舊 ACK，不再往下走」（零寫入、只有 warning）。
 	// 延遲帳本收下、帳本證明的成功款，訂單已結束：不查單（帳本是收款憑據），交核心通知、留記號（archived_attempt）＋外掛備註、CRITICAL、
 	// 信沒寄出照樣提示，寫好才 ACK。
 	$cell('P-LATE-LEDGER 延遲通知帳本收下（ATM／超商前手）、訂單已逾時：不查單，交核心通知、留記號＋外掛備註、CRITICAL、備註接店家信沒寄出的說明，ACK', 'ctl-late-ledger', $ok_body,

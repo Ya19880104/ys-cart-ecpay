@@ -72,7 +72,7 @@ namespace {
 		return [ 'code' => $GLOBALS['v084_status'], 'body' => $body ];
 	}
 	$root = dirname( __DIR__, 2 );
-	// 整合 W5：解析線（EcpayAmount::from_wire）是本線金額解析的唯一入口。
+	// 整合後：解析線（EcpayAmount::from_wire）是本線金額解析的唯一入口。
 	foreach ( [ 'Support/EcpayAmount.php', 'Support/CheckMacValue.php', 'Support/HttpFormClient.php', 'Ecpg/EcpgAesCodec.php', 'Ecpg/EcpgClient.php', 'Payment/EcpayPaymentClient.php', 'Payment/EcpgPaymentReconciler.php', 'Payment/EcpayPaymentReconciler.php' ] as $file ) { require_once $root . '/src/' . $file; }
 
  use YangSheep\Ecommerce\Services\Payment\YSPaymentReconciliationService as CoreService;

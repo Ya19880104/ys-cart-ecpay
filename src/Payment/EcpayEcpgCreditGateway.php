@@ -113,7 +113,7 @@ final class EcpayEcpgCreditGateway extends EcpayGatewayBase implements YSOrderSc
 			];
 		}
 
-		$merchant_trade_no = $this->make_merchant_trade_no( $order_id, $payment_detail_before );
+		$merchant_trade_no = $this->make_merchant_trade_no( $order_id, $payment_detail_before, (string) ( $order->order_number ?? '' ) );
 		if ( '' === $merchant_trade_no ) {
 			YSLogger::error( 'ecpay', 'CRITICAL: 無法導出穩定的交易識別，拒絕開啟站內付付款頁', [ 'order_id' => $order_id ] );
 			return $this->rejected_terminal( __( '這次沒有產生綠界訂單編號，付款沒有送出，也沒有扣款。請重新整理頁面後再結帳，或改用其他付款方式。', 'ys-cart-ecpay' ) );
@@ -229,7 +229,7 @@ final class EcpayEcpgCreditGateway extends EcpayGatewayBase implements YSOrderSc
 		if ( ! is_array( $baseline ) || ( [] !== $baseline && array_is_list( $baseline ) ) ) {
 			return $this->rejected_terminal( '續訂單的付款資料格式不對，這次沒有送出扣款。請先到綠界後台核對這張續訂單有沒有扣款，再改用人工付款。' );
 		}
-		$merchant_trade_no = $this->make_merchant_trade_no( $order_id, $baseline );
+		$merchant_trade_no = $this->make_merchant_trade_no( $order_id, $baseline, (string) ( $order->order_number ?? '' ) );
 		if ( '' === $merchant_trade_no ) {
 			return $this->rejected_terminal( '這次沒有產生綠界訂單編號，沒有送出扣款。請改用人工付款。' );
 		}

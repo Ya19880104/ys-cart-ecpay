@@ -2008,7 +2008,10 @@ namespace {
 
 	[ $r, $order ] = $apply( 'archived_replay' );
 	$assert( 'recorded' === $r['status'] && false === $r['retryable'] && [] === $GLOBALS['ys_queries'] && 1 === count( (array) $late_of() ) && null === $notes_of() && [] === $criticals(), 'L-ARCHIVED-REPLAY the same archived payment already recorded → recorded again without a query, no second note, no CRITICAL', [ $r, OrderPaymentDetail::$details[42] ?? null ] );
-	$assert( [] === $late_actions(), 'L-HOOK-LEGACY-REPLAY existing record without the new fields has no late-success action', $late_actions() );
+	// 期望變更：原本只有這一次新增紀錄才發 late-success；紀錄已落盤、這一次沒有新增時（重送、並行的同一筆已記好）不發，
+	// 店家核對信當時沒寄成就永遠不會補寄。改成這一筆在紀錄裡就發，每一筆只寄一次由核心的通知認領保證。
+	// 以前版本寫下、沒有新欄位的舊紀錄也一樣發（核心照樣讀得懂，新欄位是選填）。
+	$assert( [ [ 'args' => [ 42 ], 'records' => $late_of(), 'notes' => $notes_of() ] ] === $late_actions(), 'L-HOOK-LEGACY-REPLAY existing record without the new fields: the replay notifies the core again (the core sends one mail per record)', $late_actions() );
 	$keep_logs();
 
 	$received_at = time();
@@ -2019,7 +2022,9 @@ namespace {
 	$assert( V078_MTN === ( $entry['mer_trade_no'] ?? null ), 'L-HOOK-MER-TRADE-NO record keeps the provider merchant order number', $entry );
 	$detected_at = $entry['detected_at'] ?? null;
 	$assert( is_int( $detected_at ) && $received_at <= $detected_at && $detected_at <= time(), 'L-HOOK-DETECTED-AT record keeps the notification time', $entry );
-	$assert( [ [ 'args' => [ 42 ], 'records' => $late_of(), 'notes' => $notes_of() ] ] === $late_actions(), 'L-HOOK-AFTER-CAS-ONCE the listener sees the saved record and note once across both deliveries', $late_actions() );
+	// 期望變更（同 L-HOOK-LEGACY-REPLAY）：第二次送達是重送，這一筆已在紀錄裡，也通知核心；兩次看到的都是落盤後的紀錄與備註。
+	$saw = [ 'args' => [ 42 ], 'records' => $late_of(), 'notes' => $notes_of() ];
+	$assert( [ $saw, $saw ] === $late_actions(), 'L-HOOK-AFTER-CAS-ONCE the listener sees the saved record and note after the write, and again on the replay (the core sends one mail per record)', $late_actions() );
 	$keep_logs();
 
 	[ $r, $order ] = $apply( 'late_success_cas_retry_other' );
@@ -2027,7 +2032,8 @@ namespace {
 	$keep_logs();
 
 	[ $r, $order ] = $apply( 'late_success_cas_retry_seen' );
-	$assert( 'already_paid' === $r['status'] && 'ecpg_result' === ( $late_of()[0]['source'] ?? null ) && 1 === count( (array) $late_of() ) && [] === $late_actions(), 'L-HOOK-CAS-RETRY-SEEN another writer saved the record before our retry, no late-success action', [ $r, $late_actions() ] );
+	// 期望變更（同 L-HOOK-LEGACY-REPLAY）：另一個寫入者先記好同一筆，這一次沒有新增，但這一筆已在紀錄裡，照樣通知核心。
+	$assert( 'already_paid' === $r['status'] && 'ecpg_result' === ( $late_of()[0]['source'] ?? null ) && 1 === count( (array) $late_of() ) && [ [ 'args' => [ 42 ], 'records' => $late_of(), 'notes' => $notes_of() ] ] === $late_actions(), 'L-HOOK-CAS-RETRY-SEEN another writer saved the record before our retry: no second record, the core is still notified', [ $r, $late_actions() ] );
 	$keep_logs();
 
 	[ $r, $order ] = $apply( 'archived_no_trade' );
@@ -2206,7 +2212,9 @@ namespace {
 	[ $r, $order ] = $apply( 'r1_core_same' );
 	$r2 = EcpgSettlement::apply( $order, $success(), 'ecpg_result', $IDENTITY );
 	$assert( 'already_paid' === $r['status'] && 'already_paid' === $r2['status'] && 1 === count( $GLOBALS['ys_queries'] ) && 1 === count( YSPaymentLifecycleService::$calls ) && 1 === count( (array) $late_of() ) && null === $notes_of() && [] === $criticals(), 'R1-TWICE the same payment applied twice → one query, one core call, one same_payment record, no note', [ $r, $r2, OrderPaymentDetail::$details[42] ?? null ] );
-	$assert( [ [ 'args' => [ 42 ], 'records' => $late_of(), 'notes' => null ] ] === $late_actions(), 'R1-HOOK-SAME-PAYMENT records the action once even when the original payment is proven', $late_actions() );
+	// 期望變更（同 L-HOOK-LEGACY-REPLAY）：第二次送達是重送，這一筆已在紀錄裡，也通知核心（same_payment 核心不寄信）。
+	$saw = [ 'args' => [ 42 ], 'records' => $late_of(), 'notes' => null ];
+	$assert( [ $saw, $saw ] === $late_actions(), 'R1-HOOK-SAME-PAYMENT the action fires after the write and again on the replay even when the original payment is proven', $late_actions() );
 	$keep_logs();
 	[ $r, $order ] = $apply( 'r1_archived_cas' );
 	$assert( 'persist_failed' === $r['status'] && true === $r['retryable'] && null === $late_of() && null === $notes_of() && 1 === count( $criticals() ) && 'completed' === $order->status, 'R1-ARCHIVED-CAS the order moved from shipped to completed while we queried → the write pinned to shipped loses the CAS, nothing written, persist_failed', [ $r, OrderPaymentDetail::$details[42] ?? null ] );
@@ -2772,7 +2780,7 @@ namespace {
 	$res = $run( 't01_closed_cas' );
 	$assert( $nack( $res ) && '0|Persist Failed' === $res['stdout'] && [ 'null' ] === $res['pac'] && [ 'null' ] === $res['notes'] && [ 'null' ] === $res['alerts'] && [ 'processing' ] === $res['order'], 'T01-G-CLOSED-CAS ReturnURL: the closed order changed between the query and the write → HTTP 500 0|Persist Failed, no marker, no note, no alert', [ $res['stdout'], $res['status'], $res['pac'], $res['notes'], $res['alerts'], $res['order'], substr( $res['stderr'], 0, 300 ) ] );
 
-	// 整合（R3 §6.2 步驟 5，K01 審件 O-K5）：W5 沒有合併，記號已在的判斷 paid_after_close_recorded() 只比交易編號、不比金額。解析線讓讀不懂
+	// 整合（R3 §6.2 步驟 5，K01 審件 O-K5）：記號已在的判斷 paid_after_close_recorded() 只比交易編號、不比金額。解析線讓讀不懂
 	// 的回呼金額變 0（from_wire(...) ?? 0），0 綁不上付款嘗試：不冒認原付款重送（沒有 original_replay、不回 paid_after_close／already_paid），
 	// 先記金額不符 error、再走 unapplied（可重送、CRITICAL 原因 attempt_unbound），不查單、不交核心、訂單仍是已退款、記號仍是一筆；ReturnURL 不 ACK。
 	// 金額合法的同一份重送照樣認得（上面 K02-OUTCOME-REPLAY 的 k02_replay_resend）。
