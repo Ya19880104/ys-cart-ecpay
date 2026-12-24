@@ -192,7 +192,7 @@ namespace {
 			throw $e;
 		}
 	}
-	$assert( [ 'https://fixture.invalid/checkout/', 302 ] === $GLOBALS['ys_ecpay_redirect'], 'invalid callback fails closed to the generic checkout page' );
+	$assert( [ 'https://fixture.invalid/order-lookup/', 302 ] === $GLOBALS['ys_ecpay_redirect'], 'invalid callback fails closed to the order lookup page' );
 	$assert( 1 === YSOrder::$tks_calls, 'invalid callback cannot issue another TKS token' );
 
 	echo "\nAIO thank-you return: {$pass} PASS / {$fail} FAIL\n";

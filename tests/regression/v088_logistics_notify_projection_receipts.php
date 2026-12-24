@@ -8,11 +8,13 @@ $sandbox = (string) ($options['fixture-root'] ?? (sys_get_temp_dir() . '/ys-ecpa
 if (file_exists($sandbox) || !mkdir($sandbox, 0777, true)) { throw new RuntimeException('fresh owned fixture root required'); }
 $probe = __DIR__ . '/fixtures/v087_logistics_notify_probe.php';
 $core_root = (string) ($options['core-root'] ?? '');
+require __DIR__ . '/fixtures/child_output.php';
 $pass = $fail = 0;
 $runs = [];
-$check = static function (string $name, bool $ok) use (&$pass, &$fail): void {
+$recent = []; // 目前這一組（同一個夾）的子行程。
+$check = static function (string $name, bool $ok) use (&$pass, &$fail, &$recent): void {
     $ok ? ++$pass : ++$fail;
-    echo ($ok ? 'PASS ' : 'FAIL ') . $name . "\n";
+    echo ($ok ? 'PASS ' : 'FAIL ') . $name . "\n" . ($ok ? '' : ecpay_child_output(reset($recent) ?: []));
 };
 $fresh = static function (): array {
     return [
@@ -32,7 +34,7 @@ $fresh = static function (): array {
         'order_update_attempts' => 0, 'legacy_order_updates' => 0, 'case_only_overwrites' => 0,
     ];
 };
-$request = static function (string $directory, string $worker, string $scenario = 'normal', string $core = '') use ($probe, $source): array {
+$request = static function (string $directory, string $worker, string $scenario = 'normal', string $core = '') use ($probe, $source, &$recent): array {
     $command = [PHP_BINARY, '-n', '-d', 'sys_temp_dir=G:/tmp', $probe, '--source-root=' . $source,
         '--state-file=' . $directory . '/state.json', '--scenario=' . $scenario, '--worker=' . $worker];
     if ('' !== $core) { $command[] = '--core-root=' . $core; }
@@ -44,6 +46,10 @@ $request = static function (string $directory, string $worker, string $scenario 
     $result = ['command' => $command, 'exit' => proc_close($process), 'stdout' => $stdout, 'stderr' => $stderr];
     file_put_contents($directory . '/worker-' . $worker . '.stdout.txt', $stdout);
     file_put_contents($directory . '/worker-' . $worker . '.stderr.txt', $stderr);
+    $state = json_decode((string) file_get_contents($directory . '/state.json'), true) ?? [];
+    $errors = array_filter($state['events'] ?? [], static fn(array $e): bool => $worker === $e[0] && 'error' === $e[1]);
+    $group = ($recent[$directory] ?? []) + (isset($state['peer_child']) ? ['peer' => $state['peer_child']] : []);
+    $recent = [$directory => [...$group, $worker => $result + ['log' => array_map(static fn(array $e): string => trim($e[2] . ' ' . ($e[3] ?? '')), array_values($errors))]]];
     return $result;
 };
 $read = static fn(string $dir): array => json_decode((string) file_get_contents($dir . '/state.json'), true, 512, JSON_THROW_ON_ERROR);

@@ -347,6 +347,11 @@ namespace YangSheep\Ecommerce\Services\Shipping {
             }
         }
     }
+    /** YS CART 3.0.6 發布物流進度後會順便更新訂單狀態；這支測具只看物流通知，訂單當成已經不在等待出貨。舊核心用不到。 */
+    final class YSShippingOrderStatusLink {
+        public static function is_waiting(object $order): bool { return false; }
+        public static function sync(int $order_id, bool $changed, string $seen_state = '', ?string $seen_raw = null): string { return ''; }
+    }
     if ('core-absent' !== \V087\State::$scenario && '' === \V087\State::$core_root) {
     final class YSShippingPipelineService {
         public static function advance_from_carrier_status(int $order_id, string $status, string $reason = '', array $extra = [], bool $publish_hook = true): array {
@@ -414,7 +419,11 @@ namespace YangSheep\Ecommerce\Services\Shipping {
 
 namespace YangSheep\Ecommerce\Utils {
     final class YSLogger {
-        public static function error(string $channel, string $message, array $context = []): void { \V087\State::event('error', $message); }
+        /** 第四格是接住的例外訊息；檢查沒過時印出來才看得到原因。 */
+        public static function error(string $channel, string $message, array $context = []): void {
+            $reason = is_scalar($context['message'] ?? null) ? (string) $context['message'] : '';
+            \V087\State::edit(static function (array &$s) use ($message, $reason): void { $s['events'][] = [\V087\State::$worker, 'error', $message, $reason]; });
+        }
         public static function warning(string $channel, string $message, array $context = []): void { \V087\State::event('warning', $message); }
         public static function info(string $channel, string $message, array $context = []): void {}
     }
@@ -488,6 +497,7 @@ namespace {
     define('ABSPATH', __DIR__ . '/');
     define('YS_ECOMMERCE_TABLE_PREFIX', 'ys_ec_');
     function current_time(string $type): string|int { $s = \V087\State::read(); return 'timestamp' === $type ? $s['clock_epoch'] : $s['clock']; }
+    function __(string $text, string $domain = ''): string { return $text; } // YS CART 3.0.6 的物流進度名稱會用到。
     function sanitize_text_field(mixed $value): string { return trim(strip_tags((string) $value)); }
     function wp_unslash(mixed $value): mixed { return is_string($value) ? stripslashes($value) : $value; }
     function wp_json_encode(mixed $value, int $flags = 0): string { return json_encode($value, $flags); }

@@ -6,6 +6,12 @@ namespace {
  $core_root = '';
  foreach ($argv as $arg) { if (str_starts_with($arg, '--core-root=')) { $core_root = substr($arg, 12); } }
  if (!is_file($core_root . '/src/Services/Payment/YSPaymentSettlementPolicy.php')) { fwrite(STDERR, "--core-root must identify the reviewed Core source copy\n"); exit(2); }
+ // 核心新版另外拆出來的付款類別（3.0.5 起讀付款明細用 YSPaymentDetailJson）用到時才載；舊版沒有這些檔。下面有替身的類別不經過這裡。
+ spl_autoload_register(static function (string $class) use ($core_root): void {
+  $prefix = 'YangSheep\\Ecommerce\\Services\\Payment\\';
+  $file = $core_root . '/src/Services/Payment/' . str_replace('\\', '/', substr($class, strlen($prefix))) . '.php';
+  if (str_starts_with($class, $prefix) && is_file($file)) { require_once $file; }
+ });
  foreach (['Enums/YSPaymentType.php','DTOs/YSPaymentDetailDTO.php','Services/Payment/YSPaymentReconcileResult.php','Services/Payment/YSPaymentReconcilerInterface.php','Services/Payment/YSPaymentReconcileRegistry.php','Services/Payment/YSPaymentReconciliationService.php','Services/Payment/YSPaymentSettlementPolicy.php'] as $file) { require_once $core_root . '/src/' . $file; }
 }
 namespace YangSheep\Ecommerce {
@@ -101,7 +107,9 @@ namespace {
    $decision=CoreService::reconcile_before_timeout(clone $GLOBALS['v084_order'], CoreService::SETTLEMENT_CONTEXT);
    $facts=$observer->get_observation(); $label="$protocol $scenario";
    $check("$label actual Core retains legacy conservative queried count", ('unsupported' !== $scenario) === $decision['queried']);
-   $check("$label actual Core result does not gain private admin observation", [] === $decision['observation']);
+   // 0.5.16：站內付查到「還沒付款」時只交出這兩格答案（沒有 kind，下面的文字與放行結果都照舊）；其他情況仍然什麼都不帶。
+   $core_answer='ecpg' === $protocol && 'unpaid' === $scenario?['queried'=>true,'return_state'=>'unpaid']:[];
+   $check("$label actual Core result does not gain private admin observation", $core_answer === $decision['observation']);
    $check("$label actual merchant wording projection remains old unknown text", $old_text === CorePolicy::observation_text((string)($decision['observation']['kind']??'unknown'),(string)($decision['observation']['reason']??'')));
    $check("$label private query facts remain independently accurate", ('unpaid' === $scenario?'unpaid':'unknown') === ($facts['kind']??null) && (in_array($scenario,['unpaid','http_timeout'],true)) === ($facts['queried']??null));
    $check("$label exactly expected mock HTTP calls", (in_array($scenario,['unpaid','http_timeout'],true)?1:0) === $GLOBALS['v084_http']);

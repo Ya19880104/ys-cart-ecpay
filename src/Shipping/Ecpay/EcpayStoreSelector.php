@@ -23,6 +23,10 @@ final class EcpayStoreSelector {
 	/** 核心的貨到付款金流 ID（與 requester 用同一個常數語意）。 */
 	public const COD_GATEWAY_ID = 'ys_ec_cod';
 
+	/** 代收與不代收之間換了付款方式時要重選門市的說明；結帳頁的門市卡和送出結帳用同一份。 */
+	public const RESELECT_FOR_COLLECTION = '付款方式改成貨到付款，請重新選擇門市。';
+	public const RESELECT_FOR_PREPAID    = '付款方式從貨到付款改成其他方式，請重新選擇門市。';
+
 	/**
 	 * 物流方式 → 綠界 LogisticsSubType。
 	 *
@@ -288,9 +292,7 @@ final class EcpayStoreSelector {
 			'store_address'     => (string) ( $selection['store_address'] ?? '' ),
 			'store_verified'    => 1 === (int) ( $selection['store_verified'] ?? 0 ) ? 1 : 0,
 			'collection_mode'   => (string) ( $selection['collection_mode'] ?? 'N' ),
-			// 🔴 存**精確的**付款方式，不是只存 N/Y。
-			// 只比代收模式的話，信用卡選的門市可以拿去給另一個非代收金流用——
-			// 兩者的門市限制未必相同，而且那本來就是「另一次結帳」。
+			// 選店當下的付款方式只留作紀錄；門市能不能用只看上面的 collection_mode，見 verify_selection()。
 			'payment_method'    => (string) ( $selection['payment_method'] ?? '' ),
 			'cart_scope'        => (string) ( $selection['cart_scope'] ?? 'default' ),
 			'context'           => (string) ( $selection['context'] ?? 'checkout' ),
@@ -354,6 +356,11 @@ final class EcpayStoreSelector {
 			return 'u:' . $user_id;
 		}
 
+		return self::guest_principal( $cart_scope );
+	}
+
+	/** 這個請求自己帶著的訪客購物車密鑰（cookie，或 headless 的 X-YS-Guest-Token）算出的身分；沒有就是空字串。 */
+	private static function guest_principal( string $cart_scope ): string {
 		$cookie = 'default' === $cart_scope ? 'ys_ec_session' : 'ys_ec_session_' . $cart_scope;
 		$value  = isset( $_COOKIE[ $cookie ] ) ? (string) $_COOKIE[ $cookie ] : '';
 		if ( '' !== $value
@@ -376,6 +383,26 @@ final class EcpayStoreSelector {
 		}
 
 		return '';
+	}
+
+	/**
+	 * 這次選店是不是目前這個人選的：登入者比會員編號，訪客比購物車 session。算不出身分就是證明不了是誰，一律不認。
+	 *
+	 * 訪客選好門市、結帳時才建立帳號或登入，紀錄上還是訪客身分，而訪客購物車已經併給會員。核心登入後不換掉訪客購物車的
+	 * cookie，所以要求這個請求自己帶著選店當時那台訪客購物車的密鑰，算出來和紀錄完全相同才認；只拿到憑證、沒有那把
+	 * 密鑰的人照樣不認。只用在結帳的選店；會員選的門市不反過來給登出後的訪客用。
+	 *
+	 * @param array<string,mixed> $record
+	 */
+	private static function owns_selection( array $record, string $scope ): bool {
+		$issued  = (string) ( $record['principal'] ?? '' );
+		$current = self::current_principal( $scope );
+		if ( '' === $issued || '' === $current ) {
+			return false;
+		}
+
+		return $issued === $current
+			|| ( 'checkout' === (string) ( $record['context'] ?? 'checkout' ) && $issued === self::guest_principal( $scope ) );
 	}
 
 	/**
@@ -501,9 +528,8 @@ final class EcpayStoreSelector {
 	 *
 	 * 回 `null` 代表通過；回字串代表拒絕的理由，呼叫端據此要求重選。
 	 *
-	 * 逐項比對：擁有者、購物車 scope、物流方式、subtype、門市代號，以及**最終的
-	 * 付款方式**是否與當初選店的代收前提一致。任何一項對不上就重選——包含 token
-	 * 不存在（過期或偽造）。
+	 * 逐項比對：擁有者、購物車 scope、物流方式、subtype、門市代號，以及最終的付款方式
+	 * 「要不要代收」是否與選店時一致。任何一項對不上就重選——包含 token 不存在（過期或偽造）。
 	 *
 	 * 🔴 這裡刻意不刪。結帳驗證會因為**其他欄位**（電話格式、地址沒填）整批失敗，
 	 * 而顧客會照著訊息補好再送一次——上一版在這裡就把憑證刪掉了，於是那第二次
@@ -539,11 +565,7 @@ final class EcpayStoreSelector {
 			return '取貨門市與目前的購物車不符，請重新選擇門市。';
 		}
 
-		// 🔴 擁有者：登入者綁 user id、訪客綁購物車 session。
-		// 兩邊都必須算得出身分——算不出來就是「證明不了是誰」，一律拒絕。
-		$issued_principal  = (string) ( $record['principal'] ?? '' );
-		$current_principal = self::current_principal( $scope );
-		if ( '' === $issued_principal || '' === $current_principal || $issued_principal !== $current_principal ) {
+		if ( ! self::owns_selection( $record, $scope ) ) {
 			return '取貨門市的選擇無效，請重新選擇門市。';
 		}
 
@@ -564,21 +586,20 @@ final class EcpayStoreSelector {
 			return '取貨門市與目前的購物車不符，請重新選擇門市。';
 		}
 
-		// 🔴 比**精確的付款方式**，不是只比代收模式。
+		// 付款方式只比「要不要代收」，不比是哪一種付款方式。
 		//
-		// 只比 N/Y 的話，用信用卡選的門市可以拿去給另一個非代收金流用——那是另一次
-		// 結帳的條件，而不同金流對超商取貨的限制未必相同。付款方式一改就重選，
-		// 這一條同時涵蓋 N→Y 與 Y→N。
-		if ( (string) ( $record['payment_method'] ?? '' ) !== trim( $payment_method ) ) {
-			return '付款方式已變更，原先選擇的取貨門市可能不支援，請重新選擇門市。';
+		// 綠界電子地圖和付款有關的參數只有 `IsCollection`（要不要代收）：信用卡、ATM、LINE Pay
+		// 開出來的是同一張地圖，選到的門市互相通用。先選門市、再決定怎麼付款是正常順序，
+		// 比付款方式的名稱會讓顧客在「確認下單」一直被擋，畫面上的門市卻還是已選。
+		//
+		// 代收與不代收之間真的換了才要重選：不代收時選的門市可能不收貨到付款，送單會被綠界退回。
+		if ( self::COD_GATEWAY_ID === trim( $payment_method ) && ! $method->supports_cod() ) {
+			return '這個物流方式不支援貨到付款，這次沒有採用。請改選其他物流方式，或改用其他付款方式。';
 		}
-
-		// 代收模式仍然獨立再驗一次：即使付款方式字串相同，方式的代收能力也可能
-		// 因設定變動而改變。
 		$was = 'Y' === (string) ( $record['collection_mode'] ?? 'N' );
 		$now = self::resolve_collection_mode( $method, $payment_method );
 		if ( $was !== $now ) {
-			return '付款方式已變更，原先選擇的取貨門市可能不支援，請重新選擇門市。';
+			return $now ? self::RESELECT_FOR_COLLECTION : self::RESELECT_FOR_PREPAID;
 		}
 
 		return null;
@@ -1312,10 +1333,23 @@ setTimeout(function () { window.close(); }, 600);
 	var payload = <?php echo $json_data; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?> || {};
 	payload._timestamp = Date.now();
 	var serialized = JSON.stringify(payload);
+	// 記下這次選店要不要代收，結帳頁改付款方式時才知道這間門市還能不能用（ys-cart-ecpay-checkout-store.js）。
+	function rememberMode(storage) {
+		var modes = JSON.parse(storage.getItem('ys_cart_ecpay_store_modes') || '{}') || {};
+		var kept = {};
+		Object.keys(modes).forEach(function (token) {
+			if (modes[token] && payload._timestamp - Number(modes[token].at) <= 30 * 60 * 1000) { kept[token] = modes[token]; }
+		});
+		kept[payload.selection_token] = { mode: payload.collection_mode, at: payload._timestamp };
+		storage.setItem('ys_cart_ecpay_store_modes', JSON.stringify(kept));
+	}
 	try {
 		localStorage.setItem('ys_ec_selected_store', serialized);
 	} catch (e) {
 		try { sessionStorage.setItem('ys_ec_selected_store', serialized); } catch (e2) {}
+	}
+	try { rememberMode(localStorage); } catch (e) {
+		try { rememberMode(sessionStorage); } catch (e2) {}
 	}
 	window.location.replace(<?php echo wp_json_encode( $checkout_url ); ?>);
 })();

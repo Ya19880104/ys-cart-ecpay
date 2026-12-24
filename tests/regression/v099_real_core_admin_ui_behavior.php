@@ -44,6 +44,22 @@ ui073( 'actual Plugin declares late-success records for ECPay redirect payments'
 ui073( 'ECPay leaves other providers late-success declarations intact',
     false === apply_filters( $late_success_filter, false, 'payuni', 'ys_ec_payuni' )
     && true === apply_filters( $late_success_filter, true, 'another_provider', 'another_gateway' ) );
+// 站內付有沒有送出付款確認：真的 init() 掛上的回報，四個參數都要傳到（內容由 v115 驗）。
+$sent_at = time();
+$hosted_payment = [ 'ecpay_ecpg_flow' => 'pay', 'ecpay_operation_key' => 'synthetic-operation', 'ecpay_merchant_trade_no' => 'SYNTHETIC1',
+    'ys_payment_attempt' => [ 'id' => 'SYNTHETIC1' ],
+    'ys_payment_dispatch' => [ 'operation_key' => 'synthetic-operation', 'ecpay_browser_authorization' => [ 'state' => 'sent', 'sent_at' => $sent_at ] ] ];
+ui073( 'actual Plugin reports when a hosted card confirmation was sent, and never as unsent',
+    [ 'first' => $sent_at, 'last' => $sent_at, 'name' => '' ] === apply_filters( 'ys_ec_payment_charge_sent', null, $hosted_payment, 'ecpay', 'ys_ec_ecpay_ecpg_credit' )
+    && false === apply_filters( 'ys_ec_page_payment_unsent', false, $hosted_payment, 'ecpay', 'ys_ec_ecpay_ecpg_credit' ) );
+if ( class_exists( \YangSheep\Ecommerce\Services\Payment\YSPaymentMerchantTradeNo::class ) ) {
+    unset( $hosted_payment['ys_payment_dispatch']['ecpay_browser_authorization'] );
+    $hosted_payment['_ys_payment_ref_seq'] = 1;
+    $hosted_payment['_ys_payment_refs'] = [ [ 'index' => 1, 'number' => 'SYNTHETIC1', 'provider' => 'ecpay', 'operation_key' => 'synthetic-operation' ] ];
+    ui073( 'actual Plugin reports a hosted card payment that was never confirmed as unsent',
+        true === apply_filters( 'ys_ec_page_payment_unsent', false, $hosted_payment, 'ecpay', 'ys_ec_ecpay_ecpg_credit' )
+        && null === apply_filters( 'ys_ec_payment_charge_sent', null, $hosted_payment, 'ecpay', 'ys_ec_ecpay_ecpg_credit' ) );
+}
 $_GET = [ 'page' => 'ys-provider-ecpay' ];
 $routes = apply_filters( 'ys_ec_admin_kh_addon_routes', [] );
 ui073( 'actual Core accepts only the declared empty action for the Addon settings page', ( $routes['ys-provider-ecpay'] ?? null ) === [ '' ]

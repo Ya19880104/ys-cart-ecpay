@@ -7,6 +7,7 @@ defined( 'ABSPATH' ) || exit;
 
 use YangSheep\Ecommerce\Admin\YSAdminApp;
 use YangSheep\Ecommerce\Admin\YSAdminAssets;
+use YangSheep\Ecommerce\Admin\Partials\YSAdminNoticePartial;
 use YangSheep\Ecommerce\Admin\Partials\YSAdminTextPartial;
 use YangSheep\Ecommerce\Services\Payment\YSPaymentMerchantTradeNo;
 use YangSheep\YSCartEcpay\Plugin;
@@ -19,6 +20,11 @@ final class EcpaySettings {
 	private const NONCE_ACTION = 'ys_cart_ecpay_save_settings';
 	private const DEFAULT_TAB = 'api';
 	private const PAYMENT_LIST_KEY = 'gateway_enabled_list';
+	/** YS CART「供應商管理」頁。綠界關著時設定頁不登記，存檔後回這一頁。 */
+	private const PROVIDERS_PAGE = 'ys-ec-providers';
+	/** 存檔後帶到供應商管理頁的結果：綠界已停用，或沒有存成的錯誤代碼。 */
+	private const DISABLED_ARG = 'ys_ec_ecpay_disabled';
+	private const ERROR_ARG = 'ys_ec_ecpay_error';
 	private const TABS = [
 		'api'         => 'API 設定',
 		'payment'     => '金流方式',
@@ -46,6 +52,7 @@ final class EcpaySettings {
 	public static function register(): void {
 		add_action( 'admin_post_ys_cart_ecpay_save_settings', [ __CLASS__, 'handle_save' ] );
 		add_filter( 'ys_ec_admin_kh_addon_routes', [ __CLASS__, 'kh_addon_routes' ] );
+		add_action( 'admin_notices', [ __CLASS__, 'render_providers_page_notice' ], 10, 0 );
 	}
 
 	/**
@@ -92,17 +99,67 @@ final class EcpaySettings {
 			$settings_error = self::apply_provider_enabled_atomically( $provider_enabled );
 		}
 
-		$redirect_args = [
-			'page' => 'ys-provider-ecpay',
-			'tab'  => $tab,
-		];
-		if ( '' === $settings_error ) {
-			$redirect_args['updated'] = '1';
+		// 綠界關著時設定頁不登記，回去會是「沒有存取這個頁面的權限」，改回供應商管理頁說明結果。
+		// 沒有存成時重讀開關：設定頁開著的期間，店家可能已經在供應商管理停用綠界。
+		$closed = '' === $settings_error ? ! $provider_enabled : ! self::is_provider_enabled( true );
+		if ( $closed ) {
+			$redirect_args = [ 'page' => self::PROVIDERS_PAGE ]
+				+ ( '' === $settings_error ? [ self::DISABLED_ARG => '1' ] : [ self::ERROR_ARG => $settings_error ] );
 		} else {
-			$redirect_args['settings_error'] = $settings_error;
+			$redirect_args = [
+				'page' => 'ys-provider-ecpay',
+				'tab'  => $tab,
+			];
+			if ( '' === $settings_error ) {
+				$redirect_args['updated'] = '1';
+			} else {
+				$redirect_args['settings_error'] = $settings_error;
+			}
 		}
 		wp_safe_redirect( add_query_arg( $redirect_args, admin_url( 'admin.php' ) ) );
 		exit;
+	}
+
+	/**
+	 * 存檔後回到供應商管理頁時，在那一頁說明結果（那一頁自己不印通知）。
+	 *
+	 * YS CART 有右下浮出通知（YSAdminNoticePartial::feedback）時只用它，顯示後會從網址拿掉參數，重新整理不再跳；
+	 * 沒有的版本用一般通知。那一頁的「啟用／停用」會把網址上的參數帶回來，所以剛按過（ys_ec_provider_updated）或綠界已經啟用時不印。
+	 */
+	public static function render_providers_page_notice(): void {
+		$query = static fn ( string $key ): string => isset( $_GET[ $key ] ) && is_string( $_GET[ $key ] ) ? sanitize_key( wp_unslash( $_GET[ $key ] ) ) : '';
+		if ( self::PROVIDERS_PAGE !== $query( 'page' ) || '' !== $query( 'ys_ec_provider_updated' ) || ! current_user_can( 'manage_options' ) ) {
+			return;
+		}
+		$error = $query( self::ERROR_ARG );
+		$tone  = 'danger';
+		if ( '1' === $query( self::DISABLED_ARG ) ) {
+			$tone = 'success';
+			$text = __( '綠界設定已儲存，綠界已停用。', 'ys-cart-ecpay' );
+		} elseif ( '' === $error ) {
+			return;
+		} elseif ( str_ends_with( $error, '_rollback_failed' ) || str_starts_with( $error, 'settings_crash_repair_' ) ) {
+			$text = __( '綠界設定沒有存完，綠界目前是停用的。請先在這裡啟用綠界，再到綠界設定頁的「API 設定」重新輸入每一組憑證並儲存。', 'ys-cart-ecpay' );
+		} else {
+			$text = __( '綠界設定沒有儲存，綠界目前是停用的。請先在這裡啟用綠界，再到綠界設定頁重新儲存。', 'ys-cart-ecpay' );
+		}
+		if ( self::is_provider_enabled() ) {
+			return;
+		}
+
+		// 中央通知元件會自己跳脫文字；WordPress 通知照原樣輸出，要先跳脫。
+		if ( method_exists( YSAdminNoticePartial::class, 'feedback' ) ) {
+			YSAdminNoticePartial::feedback( [ 'tone' => $tone, 'text' => $text, 'query_keys' => [ self::DISABLED_ARG, self::ERROR_ARG ] ] );
+		} elseif ( method_exists( YSAdminNoticePartial::class, 'render' ) ) {
+			YSAdminNoticePartial::render( [
+				'tone'            => $tone,
+				'text'            => $text,
+				'wp_admin_notice' => true,
+				'attrs'           => [ 'role' => 'danger' === $tone ? 'alert' : 'status' ],
+			] );
+		} elseif ( function_exists( 'wp_admin_notice' ) ) {
+			wp_admin_notice( esc_html( $text ), [ 'type' => 'danger' === $tone ? 'error' : 'success' ] );
+		}
 	}
 
 	/**
@@ -748,10 +805,16 @@ final class EcpaySettings {
 		$shipping_enabled_list = self::read_enabled_list( 'ys_ec_shipping_enabled_list' );
 		$shipping_ids          = self::shipping_method_ids();
 		$payment_ids           = self::payment_gateway_ids();
+		$payment_state         = json_decode( (string) Settings::get( 'ys_methods_payment_state', '' ), true );
 		foreach ( Settings::method_keys() as $alias => $setting_key ) {
 			$enabled = '1' === (string) Settings::get( $setting_key, '0' );
 			if ( isset( $payment_ids[ $alias ] ) && [] !== $gateway_enabled_list ) {
 				$enabled = $enabled && in_array( $payment_ids[ $alias ], $gateway_enabled_list, true );
+			}
+			if ( isset( $payment_ids[ $alias ] ) ) {
+				// 關掉的方式留著自己的開關（見 apply_methods_tab_atomically()），所以也要看 YS CART 的方式開關；付款方式全關時清單是空的，只看清單分不出來。
+				$row     = is_array( $payment_state ) ? ( $payment_state[ $payment_ids[ $alias ] ] ?? null ) : null;
+				$enabled = $enabled && ( ! is_array( $row ) || ! array_key_exists( 'enabled', $row ) || filter_var( $row['enabled'], FILTER_VALIDATE_BOOLEAN ) );
 			}
 			if ( isset( $shipping_ids[ $alias ] ) && null !== $shipping_enabled_list ) {
 				$enabled = $enabled && in_array( $shipping_ids[ $alias ], $shipping_enabled_list, true );
@@ -793,9 +856,9 @@ final class EcpaySettings {
 		return array_key_exists( $tab, self::TABS ) ? $tab : self::DEFAULT_TAB;
 	}
 
-	private static function is_provider_enabled(): bool {
+	private static function is_provider_enabled( bool $fresh = false ): bool {
 		if ( class_exists( '\YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState' ) ) {
-			return \YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState::is_provider_enabled( 'ys_ecpay', Plugin::manifest() );
+			return \YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState::is_provider_enabled( 'ys_ecpay', Plugin::manifest(), $fresh );
 		}
 
 		return '1' === (string) Settings::get( Settings::ENABLED, '0' );
@@ -1217,8 +1280,19 @@ final class EcpaySettings {
 				$method_keys  = Settings::payment_method_keys();
 				$aliases      = array_keys( $gateway_ids );
 				$selected_ids = self::selected_ids_from_post( $aliases, $gateway_ids );
+				// 沒勾的方式由 YS CART 的方式開關與結帳清單關掉；開過的方式，外掛自己的開關留著，「金流設置」那一列才會在、店家才按得回來
+				// （見 Plugin::register_gateways()）。沒存過「金流設置」時沒有結帳清單，那一頁會把關掉的方式畫成開，照舊連外掛的開關一起關。
+				$keep_opened = null !== $payment_list['list'] && class_exists( '\YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState' );
 				foreach ( $aliases as $alias ) {
-					$desired[ $method_keys[ $alias ] ] = isset( $_POST[ 'ys_ec_ecpay_' . $alias . '_enabled' ] ) ? '1' : '0';
+					$on = isset( $_POST[ 'ys_ec_ecpay_' . $alias . '_enabled' ] );
+					if ( ! $on && $keep_opened ) {
+						$flag = Settings::db_probe( $method_keys[ $alias ] );
+						if ( ! $flag['ok'] ) {
+							return 'settings_state_read_failed';
+						}
+						$on = '1' === $flag['value'];
+					}
+					$desired[ $method_keys[ $alias ] ] = $on ? '1' : '0';
 				}
 				$list = self::merge_enabled_list_setting_desired(
 					self::PAYMENT_LIST_KEY,

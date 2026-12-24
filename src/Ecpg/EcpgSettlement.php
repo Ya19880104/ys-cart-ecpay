@@ -150,6 +150,13 @@ final class EcpgSettlement {
 		'ecpg_result' => true,
 	];
 
+	/** 綠界回報已付款、金額或編號對不上而沒有入帳的原因（unapplied_outcome() 的 $reason），交核心通知店家。其他原因重送時會照流程處理。 */
+	private const UNMATCHED_REASONS = [
+		'attempt_unbound'         => true,
+		'trade_no_missing'        => true,
+		'provider_query_mismatch' => true,
+	];
+
 	private const VERIFY_PAID            = 'paid';
 	private const VERIFY_NOT_ESTABLISHED = 'not_established';
 	private const VERIFY_PROCESSING      = 'processing';
@@ -1013,6 +1020,8 @@ final class EcpgSettlement {
 	 * 加訂單備註，落盤才 ACK；到這裡的只剩沒辦法核實或不能記的：沒帶 TradeNo、查單不符、stale、綁不上而訂單還開著或已結束、
 	 * 我方主動呼叫的來源。訂單列記的就是這一筆（只差收據）時也查單、做同一筆證明，不再到這裡（我方主動呼叫的來源除外）。
 	 *
+	 * 綠界送來的兩種通知（ReturnURL、OrderResultURL）、原因是金額或編號對不上時，另交核心留訂單備註、通知店家（notify_core_unmatched()）。
+	 *
 	 * @return array{status:string,message:string,vault:string,retryable:bool}
 	 */
 	private static function unapplied_outcome( int $order_id, array $data, string $trade_no, string $source, string $reason ): array {
@@ -1024,8 +1033,79 @@ final class EcpgSettlement {
 			'merchant_trade_no' => substr( sanitize_text_field( (string) ( $order_info['MerchantTradeNo'] ?? '' ) ), 0, 40 ),
 			'trade_no'          => substr( $trade_no, 0, 40 ),
 		] );
+		if ( isset( self::PROVIDER_VERIFIED_SOURCES[ $source ], self::UNMATCHED_REASONS[ $reason ] )
+			&& ! in_array( $data['SimulatePaid'] ?? $order_info['SimulatePaid'] ?? null, [ 1, '1' ], true ) ) {
+			$card_info = is_array( $data['CardInfo'] ?? null ) ? $data['CardInfo'] : [];
+			self::notify_core_unmatched( $order_id, (string) ( $order_info['MerchantTradeNo'] ?? '' ), $trade_no, $order_info['TradeAmt'] ?? $card_info['Amount'] ?? null );
+		}
 
 		return self::outcome( self::STATUS_UNAPPLIED, '綠界回報的付款沒有記到這張訂單，等待重送或人工核對。', self::VAULT_SKIPPED, true );
+	}
+
+	/**
+	 * 綠界已收到錢，但金額或編號和這張訂單對不上、沒有入帳：交核心留訂單備註、寄店家信（核心 3.0.6
+	 * YSPaymentSettlementPolicy::notify_unmatched_payment()）。同一筆交易各一次，重送再呼叫也是；還沒付款的訂單從這時起不自動取消、不開放
+	 * 顧客重新付款。核心沒有這支時（3.0.5.x）由外掛在訂單加一則備註（note_unmatched()）。不改外掛的回應，一般綠界通知與站內付共用。
+	 *
+	 * 呼叫端要先確認：驗章（或解密）通過、RtnCode 是 1、不是模擬付款。
+	 * 通知的 MerchantTradeNo 不是訂單目前那一次時，告訴核心這筆錢屬於先前那次付款：目前這一次失敗也不開放重新付款，要店家核對。
+	 *
+	 * @param mixed $amount 綠界回報的金額原值；讀不出來時核心寫「不明」
+	 */
+	public static function notify_core_unmatched( int $order_id, string $merchant_trade_no, string $trade_no, mixed $amount ): void {
+		if ( ! class_exists( YSPaymentSettlementPolicy::class ) || ! method_exists( YSPaymentSettlementPolicy::class, 'notify_unmatched_payment' ) ) {
+			self::note_unmatched( $order_id, $merchant_trade_no, $trade_no, $amount );
+			return;
+		}
+		$detail = OrderPaymentDetail::read( $order_id );
+		$noted  = YSPaymentSettlementPolicy::notify_unmatched_payment( $order_id, [
+			'provider_name'   => '綠界',
+			'trade_no'        => $trade_no,
+			'mer_trade_no'    => $merchant_trade_no,
+			'paid_amount_raw' => is_int( $amount ) || is_string( $amount ) ? $amount : null,
+			'currency'        => 'TWD',
+			'earlier_attempt' => null !== $detail && ! EcpayPaymentAttempt::is_current_merchant_trade_no( $detail, $merchant_trade_no ),
+		] );
+		if ( ! $noted ) {
+			YSLogger::warning( 'ecpay', '綠界回報已付款，但金額或編號和訂單對不上；核心沒有留下這一筆的訂單備註，請到綠界後台核對', [
+				'order_id'          => $order_id,
+				'merchant_trade_no' => substr( $merchant_trade_no, 0, 40 ),
+				'trade_no'          => substr( $trade_no, 0, 40 ),
+			] );
+		}
+	}
+
+	/**
+	 * 核心還沒有 notify_unmatched_payment()：在訂單加一則備註，讓店家看得到這筆錢；不改訂單狀態、不寄信。
+	 * 同一句備註已經在就不再加，綠界重送不會重複。更舊、連 with_note() 都沒有的核心不寫。
+	 *
+	 * @param mixed $amount 綠界回報的金額原值；讀不出來時寫「不明」
+	 */
+	private static function note_unmatched( int $order_id, string $merchant_trade_no, string $trade_no, mixed $amount ): void {
+		if ( ! method_exists( YSPaymentSettlementPolicy::class, 'with_note' ) ) {
+			return;
+		}
+		$shown = static function ( mixed $value ): string {
+			$text = is_int( $value ) || is_string( $value ) ? substr( trim( sanitize_text_field( (string) $value ) ), 0, 40 ) : '';
+			return '' === $text ? '不明' : $text;
+		};
+		$note  = sprintf(
+			'綠界回報付款成功（綠界訂單編號 %1$s，交易編號 %2$s，金額 %3$s），但金額或編號和這張訂單對不上，沒有入帳，訂單狀態沒有改變，也不會自動退款。請到綠界後台核對並人工處理。',
+			$shown( $merchant_trade_no ),
+			$shown( $trade_no ),
+			$shown( $amount )
+		);
+		$write = OrderPaymentDetail::mutate( $order_id, static function ( array $detail ) use ( $note ): array {
+			$notes = is_array( $detail['notes'] ?? null ) ? $detail['notes'] : [];
+			return in_array( $note, array_column( $notes, 'note' ), true ) ? $detail : self::with_order_note( $detail, $note );
+		} );
+		if ( ! $write->is_persisted() ) {
+			YSLogger::warning( 'ecpay', '綠界回報已付款，但金額或編號和訂單對不上；核心沒有留下這一筆的訂單備註，請到綠界後台核對', [
+				'order_id'          => $order_id,
+				'merchant_trade_no' => substr( $merchant_trade_no, 0, 40 ),
+				'trade_no'          => substr( $trade_no, 0, 40 ),
+			] );
+		}
 	}
 
 	/**

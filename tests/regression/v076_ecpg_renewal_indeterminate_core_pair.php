@@ -103,7 +103,8 @@ namespace {
 		public int $reference_write_attempts = 0;
 
 		public function get_results( string $sql ): array {
-			if ( ! preg_match( "/FROM wp_ys_ec_order_payment_reference_index .*r\.provider = BINARY 'ecpay' AND r\.reference = BINARY '([A-Za-z0-9]+)' LIMIT 2/s", $sql, $match ) ) {
+			// 核心比對位元組的寫法有兩種：早期的 BINARY 'x'，與現在的 CAST('x' AS BINARY)。
+			if ( ! preg_match( "/FROM wp_ys_ec_order_payment_reference_index .*r\.provider = (?:BINARY 'ecpay'|CAST\('ecpay' AS BINARY\)) AND r\.reference = (?|BINARY '([A-Za-z0-9]+)'|CAST\('([A-Za-z0-9]+)' AS BINARY\)) LIMIT 2/s", $sql, $match ) ) {
 				throw new \RuntimeException( 'Expected indexed reference lookup.' );
 			}
 			return $match[1] === $this->reference ? [ (object) ( [ 'id' => 501, 'payment_detail' => $this->value ] + $this->columns ) ] : [];
@@ -358,6 +359,13 @@ namespace {
 	}
 	$provider = str_replace( '\\', '/', dirname( __DIR__, 2 ) );
 
+	// 核心新版在續扣前多用到的類別（3.0.6 起「同一天最多自動扣一期」會用 YSSubscriptionSettlementSchedule）用到時才載。上面有替身的類別不經過這裡。
+	spl_autoload_register( static function ( string $class ) use ( $core ): void {
+		$name = str_replace( '\\', '/', substr( $class, strlen( 'YangSheep\\Ecommerce\\' ) ) );
+		if ( 1 === preg_match( '/^YangSheep\\\\Ecommerce\\\\Services\\\\(?:Payment|Subscription)\\\\/', $class ) && is_file( $core . '/src/' . $name . '.php' ) ) {
+			require_once $core . '/src/' . $name . '.php';
+		}
+	} );
 	require_once $core . '/src/Gateways/YSGatewayInterface.php';
 	require_once $core . '/src/Gateways/YSOrderScopedTokenChargeGatewayInterface.php';
 	require_once $core . '/src/Gateways/YSSubscriptionCapableGatewayInterface.php';

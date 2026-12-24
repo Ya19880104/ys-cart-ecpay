@@ -618,6 +618,8 @@ final class EcpayShippingCatalog {
 	/**
 	 * manifest 的 shipping.methods 區段——由本表導出，不另抄一份。
 	 *
+	 * 名稱和 EcpayShipping::get_title() 相同：方式停用時 YS CART 顯示的是這裡的名稱，店家要看得出是綠界的。
+	 *
 	 * @return array<int,array<string,mixed>>
 	 */
 	public static function manifest_methods(): array {
@@ -625,7 +627,7 @@ final class EcpayShippingCatalog {
 		foreach ( self::METHODS as $method_id => $descriptor ) {
 			$entry = [
 				'id'             => $method_id,
-				'label'          => (string) $descriptor['label'],
+				'label'          => '綠界' . (string) $descriptor['label'],
 				'provider_label' => 'ECPay',
 				'class'          => (string) $descriptor['class'],
 				'shipping_type'  => 'CVS' === $descriptor['logistics_type'] ? 'cvs' : 'home',
@@ -689,7 +691,7 @@ final class EcpayShippingCatalog {
 		foreach ( self::METHODS as $method_id => $descriptor ) {
 			$out[ (string) $descriptor['alias'] ] = [
 				'id'                    => $method_id,
-				'label'                 => (string) $descriptor['label'],
+				'label'                 => '綠界' . (string) $descriptor['label'],
 				'channel'               => (string) $descriptor['channel'],
 				'temperature'           => (string) $descriptor['temperature'],
 				'logistics_subtype'     => (string) $descriptor['logistics_subtype'],

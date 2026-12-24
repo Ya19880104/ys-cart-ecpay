@@ -101,7 +101,9 @@ namespace {
 		$check( "$protocol Q01 exact unpaid retains hold and records positive verified fact", 'hold' === $result->action && 'unpaid' === ( $obs['kind'] ?? null ) && true === ( $obs['queried'] ?? null ) && true === ( $obs['identity_verified'] ?? null ) && true === ( $obs['amount_verified'] ?? null ) );
 		$check( "$protocol Q02 amount is original currency integer, not minor", 100 === ( $obs['charged_amount'] ?? null ) && '0' === ( $obs['trade_status'] ?? null ) && 'ecpay' === ( $obs['provider'] ?? null ) );
 		$check( "$protocol Q03 immutable actual request context has only non-secret identity", [ 'merchant_id' => '3002607', 'environment' => 'stage' ] === ( $obs['credential_context'] ?? null ) && '3002607' === ( $obs['merchant_id'] ?? null ) && 'YSFIXTURE501' === ( $obs['merchant_trade_no'] ?? null ) );
-		$check( "$protocol Q04 Core result remains observation-free while private query facts stay available", ! method_exists( $result, 'get_observation' ) || [] === $result->get_observation() );
+		// 0.5.16：站內付查到「還沒付款」時，把這個答案（只有這兩格）交給核心；商店編號、金額等查詢事實仍不外帶。AIO 不變。
+		$core_answer = 'ecpg' === $protocol ? [ 'queried' => true, 'return_state' => 'unpaid' ] : [];
+		$check( "$protocol Q04 Core result carries only the unpaid answer while private query facts stay available", ! method_exists( $result, 'get_observation' ) || $core_answer === $result->get_observation() );
 		[ $result, $obs ] = $run( [], [ 'TradeStatus' => '1' ] );
 		$check( "$protocol Q05 exact paid action DTO raw remain and answer is verified", 'paid' === $result->action && 'answer' === ( $obs['kind'] ?? null ) && '1' === ( $obs['trade_status'] ?? null ) && 100.0 === ( $result->detail->fields['paid_amount'] ?? null ) && 'PROVIDER501' === ( $result->detail->fields['trade_no'] ?? null ) && '3002607' === ( $result->raw['MerchantID'] ?? null ) );
 		foreach ( [ 'future', '', '10200095' ] as $status ) {

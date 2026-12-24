@@ -196,6 +196,22 @@ namespace {
     }
     $check('O7a manifest宣告型別全在核心接受的cvs/home內', $only_core_types);
     $check('O7b 逐方式等於手寫期待：7超商cvs、黑貓3與郵局home', $expected_types === $declared_types);
+
+    // 停用的方式沒有註冊，YS CART 顯示的是宣告名稱；要和啟用時（方式類別的 get_title()）逐字相同，看得出是綠界的。
+    require $core . '/src/Shipping/YSShippingInterface.php';
+    require $root . '/src/Shipping/Ecpay/EcpayShipping.php';
+    $enabled_titles = [];
+    $declared_titles = [];
+    foreach (Catalog::manifest_methods() as $entry) {
+        $class = (string) $entry['class'];
+        require_once $root . '/src/Shipping/Ecpay/' . substr($class, (int) strrpos($class, '\\') + 1) . '.php';
+        $enabled_titles[$entry['id']] = (new $class())->get_title();
+        $declared_titles[$entry['id']] = $entry['label'];
+    }
+    $check('N1 停用時的宣告名稱和啟用時逐字相同', 11 === count($enabled_titles) && $enabled_titles === $declared_titles);
+    $check('N2 外掛設定頁的物流名稱也相同', $enabled_titles === array_column(Catalog::admin_rows(), 'label', 'id'));
+    $check('N3 名稱寫出綠界，只寫一次', '綠界黑貓宅配（常溫）' === ($declared_titles['ys_ec_ecpay_ship_tcat'] ?? '')
+        && [] === array_filter($declared_titles, static fn(string $title): bool => 1 !== substr_count($title, '綠界')));
     echo 'RESULT ' . $pass . ' PASS / ' . $fail . " FAIL; true Plugin/Controller/adapter, finite gates/pipeline; DB/HTTP/AES NOT_RUN\n";
     exit($fail ? 1 : 0);
 }

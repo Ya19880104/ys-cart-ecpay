@@ -163,7 +163,7 @@ final class EcpayLatePaidNotify {
 			}
 		}
 		if ( '' === $trade_no ) {
-			return self::unapplied( $order_id, $status, $mtn, '', $archived, 'trade_no_missing' );
+			return self::unapplied( $order_id, $status, $mtn, '', $archived, 'trade_no_missing', $amount_raw );
 		}
 		// 同一筆交易已經落盤過（已結束訂單的記號，或下面「已記錄」那一種的記錄）＝重送：不再查單、不再寫，直接 ACK。
 		if ( self::marker_recorded( $detail_now, $trade_no ) ) {
@@ -395,7 +395,7 @@ final class EcpayLatePaidNotify {
 			|| (int) $query_amount !== $amount
 			|| '' === $query_trade
 			|| ! hash_equals( $query_trade, $trade_no ) ) {
-			return self::unapplied( $order_id, $status, $mtn, $trade_no, $archived, 'provider_query_mismatch' );
+			return self::unapplied( $order_id, $status, $mtn, $trade_no, $archived, 'provider_query_mismatch', (string) $amount );
 		}
 		return self::VERIFIED;
 	}
@@ -862,8 +862,11 @@ final class EcpayLatePaidNotify {
 		}
 	}
 
-	/** 沒有記到這張訂單：不寫入、記 CRITICAL、回 unapplied（ReturnURL 不 ACK，讓綠界重送並交人工核對）。 */
-	private static function unapplied( int $order_id, string $status, string $mtn, string $trade_no, bool $archived, string $reason ): string {
+	/**
+	 * 沒有記到這張訂單：付款資料不動、記 CRITICAL、回 unapplied（ReturnURL 不 ACK，讓綠界重送並交人工核對）。
+	 * $paid_amount 有值＝綠界回報已付款、但金額或交易編號對不上，另交核心通知店家（EcpgSettlement::notify_core_unmatched()；3.0.5.x 只加訂單備註）。
+	 */
+	private static function unapplied( int $order_id, string $status, string $mtn, string $trade_no, bool $archived, string $reason, ?string $paid_amount = null ): string {
 		YSLogger::error( 'ecpay', 'CRITICAL: 綠界通知晚到的付款沒有記到這張訂單；訂單沒有改成已付款，不 ACK，等待綠界重送或人工核對', [
 			'order_id'          => $order_id,
 			'status'            => $status,
@@ -872,6 +875,9 @@ final class EcpayLatePaidNotify {
 			'merchant_trade_no' => substr( $mtn, 0, 40 ),
 			'trade_no'          => substr( $trade_no, 0, 40 ),
 		] );
+		if ( null !== $paid_amount ) {
+			EcpgSettlement::notify_core_unmatched( $order_id, $mtn, $trade_no, $paid_amount );
+		}
 		return self::OUTCOME_UNAPPLIED;
 	}
 

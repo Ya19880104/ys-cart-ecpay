@@ -177,6 +177,18 @@ const A9_REWORDED_ERRORS = [
 function a9_with_original_errors( string $text ): string {
 	return str_replace( array_column( A9_REWORDED_ERRORS, 'new' ), array_column( A9_REWORDED_ERRORS, 'old' ), $text );
 }
+// 具名期望變更（0.5.16）：物流方式的名稱寫出「綠界」，和啟用後顯示的名稱相同。核 0.5.13 的畫面雜湊前，先把 11 個名稱換回原本的寫法；
+// 每個名稱在物流分頁恰好出現一次、其他分頁不出現，換回後其餘位元組一個都不能變。golden 檔不改。
+const A9_SHIPPING_NAMES = [ '全家超商取貨', '全家店到店（C2C）', '7-ELEVEN 超商取貨', '7-ELEVEN 交貨便（C2C）', '萊爾富超商取貨', '萊爾富店到店（C2C）', '7-ELEVEN 冷凍取貨', '黑貓宅配（常溫）', '黑貓宅配（冷藏）', '黑貓宅配（冷凍）', '郵局宅配' ];
+/** @return array{0:string,1:bool} 換回原名稱的畫面，與名稱出現次數對不對。 */
+function a9_with_original_shipping_names( string $html, bool $is_shipping ): array {
+	$exact = true;
+	foreach ( A9_SHIPPING_NAMES as $name ) {
+		$exact = $exact && ( $is_shipping ? 1 : 0 ) === substr_count( $html, '<strong>綠界' . $name . '</strong>' );
+		$html  = str_replace( '<strong>綠界' . $name . '</strong>', '<strong>' . $name . '</strong>', $html );
+	}
+	return [ $html, $exact ];
+}
 $a9_template = (string) file_get_contents( dirname( __DIR__, 2 ) . '/templates/admin/ecpay-settings.php' );
 foreach ( A9_REWORDED_ERRORS as $a9_code => $a9_copy ) {
 	a9_check( 'reworded error copy replaces the original everywhere:' . $a9_code, ( $a9_copy['count'] ?? 1 ) === substr_count( $a9_template, $a9_copy['new'] ) && 0 === substr_count( $a9_template, $a9_copy['old'] ) );
@@ -196,7 +208,8 @@ foreach ( $result['rows'] as $row ) {
 	}
 	if ( $mode === 'core2' ) {
 		a9_check( $id . ':core2 legacy output is byte-identical', $html === $row['legacy'] );
-		a9_check( $id . ':matches published-base golden bytes', hash( 'sha256', $html ) === $golden['page_SHA256'][ $row['id'] ] );
+		[ $a9_named_back, $a9_names_exact ] = a9_with_original_shipping_names( $html, 'shipping' === $row['tab'] );
+		a9_check( $id . ':matches published-base golden bytes', $a9_names_exact && hash( 'sha256', $a9_named_back ) === $golden['page_SHA256'][ $row['id'] ] );
 		a9_check( $id . ':core2 never enqueues Khamba helper', ! in_array( 'ys-cart-ecpay-admin-settings-kh', array_column( $row['enqueues'], 0 ), true ) );
 		continue;
 	}

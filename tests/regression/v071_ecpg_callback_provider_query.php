@@ -691,17 +691,21 @@ namespace {
 
 	$pass   = 0;
 	$fail   = 0;
-	$assert = static function ( bool $ok, string $label, mixed $detail = null ) use ( &$pass, &$fail ): void {
+	require_once __DIR__ . '/fixtures/child_output.php';
+	$child  = []; // 最近一個子行程；檢查沒過時印一次。
+	$assert = static function ( bool $ok, string $label, mixed $detail = null ) use ( &$pass, &$fail, &$child ): void {
 		if ( $ok ) { ++$pass; echo "  PASS  {$label}\n"; return; }
-		++$fail; echo "  FAIL  {$label}" . ( null === $detail ? '' : ' -- ' . json_encode( $detail, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES ) ) . "\n";
+		++$fail; echo "  FAIL  {$label}" . ( null === $detail ? '' : ' -- ' . json_encode( $detail, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES ) ) . "\n" . ecpay_child_output( $child );
+		$child = [];
 	};
 	// D-0822：第三個參數由 bool $old_core 改成核心替身的變體名（''＝本檔預設、'old'、'published'、'n7'）。
-	$run = static function ( string $scenario, bool $no_query_client = false, string $core = '' ): array {
+	$run = static function ( string $scenario, bool $no_query_client = false, string $core = '' ) use ( &$child ): array {
 		$marker = tempnam( sys_get_temp_dir(), 'ys-v071-' );
 		file_put_contents( $marker, '' );
 		$command = [ PHP_BINARY, '-n', '-d', 'sys_temp_dir=' . sys_get_temp_dir() ];
-		if ( 'Windows' === PHP_OS_FAMILY && extension_loaded( 'openssl' ) ) {
-			$command = array_merge( $command, [ '-d', 'extension_dir="' . (string) ini_get( 'extension_dir' ) . '"', '-d', 'extension=php_openssl.dll' ] );
+		// 子行程用 -n 起，父行程外掛載入的 openssl 要再載一次；內建在 PHP 裡的（Linux 找不到 openssl.so）不用。
+		if ( extension_loaded( 'openssl' ) && ( 'Windows' === PHP_OS_FAMILY || is_file( ini_get( 'extension_dir' ) . '/openssl.so' ) ) ) {
+			$command = array_merge( $command, [ '-d', 'extension_dir="' . (string) ini_get( 'extension_dir' ) . '"', '-d', 'extension=openssl' ] );
 		}
 		$command = array_merge( $command, [ '-d', 'display_errors=stderr', '-d', 'error_reporting=' . E_ALL, __FILE__, '--child', $scenario, $marker ] );
 		if ( $no_query_client ) {
@@ -730,6 +734,7 @@ namespace {
 			}
 			return $out;
 		};
+		$child = [ $scenario => [ 'exit' => $exit, 'stderr' => $stderr, 'log' => $find( 'log:' ), 'stdout' => $stdout ] ];
 		return [ 'stdout' => $stdout, 'stderr' => $stderr, 'exit' => $exit, 'lines' => $lines, 'claims' => $find( 'claims:' ), 'status' => $find( 'status:' ), 'paid_ok' => $find( 'lifecycle:paid:ok' ), 'failed_ok' => $find( 'lifecycle:failed:ok' ), 'lifecycle' => $find( 'lifecycle:' ), 'redirect' => $find( 'redirect:' ), 'query' => $find( 'query:' ), 'result' => $find( 'result:' ), 'calls' => $find( 'calls:' ), 'logs' => $find( 'log:' ), 'marker' => $find( 'marker:' ), 'policy' => $find( 'policy:' ), 'core' => $find( 'core:' ), 'end_marker' => $find( 'end-marker:' ), 'states' => $find( 'states:' ), 'order' => $find( 'order:' ), 'vault' => $find( 'vault:' ), 'end_late' => $find( 'end-late:' ) ];
 	};
 	$all_logs = [];

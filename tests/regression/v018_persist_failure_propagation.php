@@ -171,6 +171,8 @@ namespace {
     $core_root = (string) ( getenv( 'YS_CORE_ROOT' ) ?: dirname(__DIR__, 3) . '/ys-cart' );
     $core = $core_root . '/src/Services/Payment/';
     require_once $core . 'YSPaymentDetailResult.php';
+    // 核心 3.0.5 起讀付款明細會用到 YSPaymentDetailJson；更早的核心沒有這個檔。
+    if ( is_file( $core . 'YSPaymentDetailJson.php' ) ) { require_once $core . 'YSPaymentDetailJson.php'; }
     require_once $core . 'YSPaymentDetailStore.php';
     require_once $core . 'YSPaymentDispatch.php';
     require_once dirname(__DIR__, 2) . '/src/Support/DetailWriteOutcome.php';

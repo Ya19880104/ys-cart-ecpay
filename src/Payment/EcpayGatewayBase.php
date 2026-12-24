@@ -74,9 +74,15 @@ abstract class EcpayGatewayBase implements YSGatewayInterface {
 		return 'dashicons-money-alt';
 	}
 
+	/**
+	 * YS CART「金流設置」用這個結果決定那一列能不能按。在那一頁只看供應商，單獨關掉的方式才按得回來；
+	 * 其他地方照舊，關掉的方式就是沒有啟用（結帳另有 YS CART 自己的方式開關擋著）。
+	 */
 	public function is_enabled(): bool {
-		if ( class_exists( '\YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState' )
-			&& ! \YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState::is_method_enabled( 'payment', $this->get_id(), Plugin::manifest() ) ) {
+		$state = '\YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState';
+		if ( class_exists( $state )
+			&& ! $state::is_method_enabled( 'payment', $this->get_id(), Plugin::manifest() )
+			&& ! ( Plugin::is_payment_setup_screen() && $state::is_capability_enabled( 'ys_ecpay', 'payment', Plugin::manifest() ) ) ) {
 			return false;
 		}
 

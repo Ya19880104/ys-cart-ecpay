@@ -759,20 +759,24 @@ namespace {
 
 	$pass   = 0;
 	$fail   = 0;
-	$assert = static function ( bool $ok, string $label ) use ( &$pass, &$fail ): void {
+	require_once __DIR__ . '/fixtures/child_output.php';
+	$child  = []; // 最近一個子行程；檢查沒過時印一次。
+	$assert = static function ( bool $ok, string $label ) use ( &$pass, &$fail, &$child ): void {
 		if ( $ok ) { ++$pass; echo "  PASS  {$label}\n"; return; }
-		++$fail; echo "  FAIL  {$label}\n";
+		++$fail; echo "  FAIL  {$label}\n" . ecpay_child_output( $child );
+		$child = [];
 	};
-	$run = static function ( string $scenario ): array {
+	$run = static function ( string $scenario ) use ( &$child ): array {
 		$marker = tempnam( sys_get_temp_dir(), 'ys-ecpg-' );
 		file_put_contents( $marker, '' );
 		$command = [ PHP_BINARY, '-n', '-d', 'sys_temp_dir=' . sys_get_temp_dir() ];
-		if ( 'Windows' === PHP_OS_FAMILY && extension_loaded( 'openssl' ) ) {
+		// 子行程用 -n 起，父行程外掛載入的 openssl 要再載一次；內建在 PHP 裡的（Linux 找不到 openssl.so）不用。
+		if ( extension_loaded( 'openssl' ) && ( 'Windows' === PHP_OS_FAMILY || is_file( ini_get( 'extension_dir' ) . '/openssl.so' ) ) ) {
 			$command = array_merge( $command, [
 				'-d',
 				'extension_dir="' . (string) ini_get( 'extension_dir' ) . '"',
 				'-d',
-				'extension=php_openssl.dll',
+				'extension=openssl',
 			] );
 		}
 		$command = array_merge( $command, [ '-d', 'display_errors=stderr', __FILE__, '--child', $scenario, $marker ] );
@@ -796,6 +800,7 @@ namespace {
 			}
 			return $out;
 		};
+		$child = [ $scenario => [ 'exit' => $exit, 'stderr' => $stderr, 'log' => $find( 'log:error:' ), 'stdout' => $stdout ] ];
 		return [ 'stdout' => $stdout, 'stderr' => $stderr, 'exit' => $exit, 'lines' => $lines, 'status' => $find( 'status:' ), 'paid' => $find( 'paid:' ), 'failed' => $find( 'failed:' ), 'vault' => $find( 'vault:' ), 'redirect' => $find( 'redirect:' ), 'errors' => $find( 'log:error:' ), 'columns' => $find( 'column:' ) ];
 	};
 

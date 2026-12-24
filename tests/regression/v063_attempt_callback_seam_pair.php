@@ -170,6 +170,8 @@ namespace {
 	require_once $core . '/src/Services/Payment/YSPaymentDetailResult.php';
 	require_once $core . '/src/Services/Payment/YSPaymentAttempt.php';
 	require_once $core . '/src/Services/Payment/YSPaymentDispatch.php';
+	// 核心 3.0.5 起讀付款明細會用到 YSPaymentDetailJson；更早的核心沒有這個檔。
+	if ( is_file( $core . '/src/Services/Payment/YSPaymentDetailJson.php' ) ) { require_once $core . '/src/Services/Payment/YSPaymentDetailJson.php'; }
 	require_once $core . '/src/Services/Payment/YSPaymentDetailStore.php';
 	require_once $provider . '/src/Support/DetailWriteOutcome.php';
 	require_once $provider . '/src/Support/OrderPaymentDetail.php';

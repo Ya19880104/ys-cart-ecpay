@@ -322,7 +322,12 @@ $reset = static function ( array $rows ) use ( $wpdb ): void {
 $pay_post = [ 'ys_ec_ecpay_tab' => 'payment', 'ys_ec_ecpay_enabled' => '1', 'ys_ec_ecpay_credit_enabled' => '1' ];
 $writes_of = static fn ( string $key ): array => array_values( array_filter( $wpdb->log, static fn ( string $e ): bool => in_array( $e, [ 'update:' . $key, 'cas:' . $key, 'insert:' . $key ], true ) ) );
 $is_saved  = static fn ( array $query ): bool => '1' === ( $query['updated'] ?? '' ) && ! isset( $query['settings_error'] ) && ! ProviderMaintenanceLock::$held;
-$is_failed = static fn ( array $query, string $code ): bool => $code === ( $query['settings_error'] ?? '' ) && ! isset( $query['updated'] ) && ! ProviderMaintenanceLock::$held;
+// 沒有存成：綠界開著回設定頁說明；綠界關著（這次要開沒有開成）設定頁不登記，回供應商管理頁說明（v119）。
+$is_failed = static function ( array $query, string $code ): bool {
+	[ $page, $key ] = YSProviderLifecycleState::is_provider_enabled( 'ys_ecpay', Plugin::manifest(), true )
+		? [ 'ys-provider-ecpay', 'settings_error' ] : [ 'ys-ec-providers', 'ys_ec_ecpay_error' ];
+	return $page === ( $query['page'] ?? '' ) && $code === ( $query[ $key ] ?? '' ) && ! isset( $query['updated'] ) && ! ProviderMaintenanceLock::$held;
+};
 
 echo "## v092 ECPay methods state through Core CAS (core: " . basename( $core ) . ")\n";
 

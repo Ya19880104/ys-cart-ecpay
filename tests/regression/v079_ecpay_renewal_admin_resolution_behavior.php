@@ -8,6 +8,8 @@ namespace YangSheep\Ecommerce\Services\Payment {
 		public static function receipt_id( int $id, string $status, array $detail ): string { return ''; }
 	}
 	final class YSPaymentLifecycleService {
+		// 名稱與值照核心：3.0.6 起真的 Coordinator 入帳成功後，會用 OUTCOME_IDEMPOTENT 分辨是不是另一個請求先付清的。
+		public const OUTCOME_APPLIED = 'applied'; public const OUTCOME_IDEMPOTENT = 'idempotent'; public const OUTCOME_STALE = 'stale'; public const OUTCOME_REJECTED = 'rejected';
 		public static array $calls = []; public static array $claims = [];
 		public static mixed $before_guard = null; public static mixed $after_first_guard = null;
 		public static function mark_paid( int $id, \YangSheep\Ecommerce\DTOs\YSPaymentDetailDTO $dto, string $reason, ?callable $guard = null, array $options = [] ): array {
@@ -22,7 +24,7 @@ namespace YangSheep\Ecommerce\Services\Payment {
 				break;
 			}
 			if($accepted){\YangSheep\Ecommerce\Models\YSOrder::$row->status='processing';}
-			return ['success'=>$accepted,'receipt_id'=>$accepted?str_repeat('f',32):'','outcome'=>$accepted?'updated':'stale'];
+			return ['success'=>$accepted,'receipt_id'=>$accepted?str_repeat('f',32):'','outcome'=>$accepted?self::OUTCOME_APPLIED:self::OUTCOME_STALE];
 		}
 	}
 }
@@ -108,7 +110,8 @@ namespace {
 		'/src/Services/Payment/YSPaymentSettlementPolicy.php', '/src/Services/Payment/YSSubscriptionRenewalPaymentCoordinator.php',
 		'/src/Enums/YSOrderStatus.php', '/src/Enums/YSPaymentType.php', '/src/Services/Subscription/YSSubscriptionOrderPaymentStatus.php',
 		'/src/DTOs/YSPaymentDetailDTO.php', '/src/Services/Payment/YSPaymentReconcileResult.php', '/src/Services/Payment/YSPaymentReconcilerInterface.php' ] as $file ) { require_once $core . $file; }
-	if(is_file($core.'/src/Services/Payment/YSRenewalReconciliationClaim.php')){require_once$core.'/src/Services/Payment/YSRenewalReconciliationClaim.php';}
+	// 有這幾個檔的核心才載：付款明細的解碼（上面幾個檔都會用到）、續約單的人工確認、續扣查詢補記的憑據。
+	foreach(['/src/Services/Payment/YSPaymentDetailJson.php','/src/Services/Payment/YSManualDispatchResolution.php','/src/Services/Payment/YSRenewalReconciliationClaim.php']as$file){if(is_file($core.$file)){require_once$core.$file;}}
 	$addon = dirname( __DIR__, 2 );
 	require_once $addon . '/src/Support/EcpayAmount.php'; // 整合後：本線金額解析走 EcpayAmount（解析線）。
 	require_once $addon . '/src/Payment/EcpayPaymentAttempt.php';
@@ -126,7 +129,8 @@ namespace {
 	use YangSheep\YSCartEcpay\Payment\EcpayPaymentAttempt;
 	use YangSheep\YSCartEcpay\Payment\EcpayRenewalAdminResolution as Resolution;
 	$pass = 0; $fail = 0;
-	$check = static function ( string $name, bool $ok ) use ( &$pass, &$fail ): void { if ( $ok ) { ++$pass; echo "PASS $name\n"; } else { ++$fail; echo "FAIL $name\n"; } };
+	require_once __DIR__ . '/fixtures/child_output.php';
+	$check = static function ( string $name, bool $ok, array $children = [] ) use ( &$pass, &$fail ): void { if ( $ok ) { ++$pass; echo "PASS $name\n"; } else { ++$fail; echo "FAIL $name\n" . ecpay_child_output( $children ); } };
 	$gateway = 'ys_ec_ecpay_ecpg_credit';
 	$fixture = static function () use ( $gateway ): object {
 		$mtn = 'YSFIXTURE501';
@@ -268,7 +272,7 @@ namespace {
 	}
 	$pipes=[];$process=proc_open([PHP_BINARY,'-n','-d','sys_temp_dir=G:/tmp',__FILE__,$core,'--capability-child'],[0=>['pipe','r'],1=>['pipe','w'],2=>['pipe','w']],$pipes);
 	if(is_resource($process)){fclose($pipes[0]);$out=stream_get_contents($pipes[1]);$err=stream_get_contents($pipes[2]);fclose($pipes[1]);fclose($pipes[2]);$rc=proc_close($process);}else{$rc=-1;$out='';$err='no child';}
-	$check('R32 older Core capability absence is a typed feature-only refusal without fatal or writes',0===$rc&&''===$err&&true===(json_decode($out,true)['ok']??null));
+	$check('R32 older Core capability absence is a typed feature-only refusal without fatal or writes',0===$rc&&''===$err&&true===(json_decode($out,true)['ok']??null),['capability-child'=>['exit'=>$rc,'stderr'=>$err,'stdout'=>$out]]);
 	$reset();$ask(new QueryDouble());$old=$receipt();$replaced=false;$q=new QueryDouble();
 	$q->during=static function()use(&$replaced,$receipt,$old):void{$current=$receipt();$replaced='querying'===($current['state']??null)&&$old['query_id']!==($current['query_id']??'')&&$old['generation']+1===($current['generation']??null);};
 	$r=$ask($q);$check('R33 a fresh reservation replaces the old query identity before HTTP completes',$r['ok']&&$replaced);
@@ -290,7 +294,7 @@ namespace {
 	foreach(['marker-missing','marker-zero','marker-string','wrong-abi','wrong-name','wrong-type','required-ninth','claim-missing','claim-without-capture']as$mode){
 		$pipes=[];$process=proc_open([PHP_BINARY,'-n','-d','sys_temp_dir=G:/tmp',__FILE__,$core,'--capability-'.$mode],[0=>['pipe','r'],1=>['pipe','w'],2=>['pipe','w']],$pipes);
 		if(is_resource($process)){fclose($pipes[0]);$out=stream_get_contents($pipes[1]);$err=stream_get_contents($pipes[2]);fclose($pipes[1]);fclose($pipes[2]);$rc=proc_close($process);}else{$rc=-1;$out='';$err='no child';}
-		$check('C03 missing or incompatible capability '.$mode.' refuses only the new feature before any CAS',0===$rc&&''===$err&&true===(json_decode($out,true)['ok']??null));
+		$check('C03 missing or incompatible capability '.$mode.' refuses only the new feature before any CAS',0===$rc&&''===$err&&true===(json_decode($out,true)['ok']??null),[$mode=>['exit'=>$rc,'stderr'=>$err,'stdout'=>$out]]);
 	}
 	// 真 production Coordinator；SQL／Lifecycle effects 仍為以上嚴格替身，不宣稱 native CAS。
 	foreach(['/src/Contracts/Database/YSNativeTransactionTransportInterface.php','/src/Contracts/Database/YSNativeTransactionTransportFactoryInterface.php','/src/Services/Database/YSNativeTransactionTransportFactory.php']as$file){require_once$core.$file;}

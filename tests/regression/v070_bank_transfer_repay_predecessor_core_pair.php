@@ -283,12 +283,15 @@ try {
 		}
 	};
 
+	// 「不要重複付款」的提醒由核心寫，核心 3.0.6 換了句子：舊句有「避免重複繳款」，新句有「請不要再付一次」。
+	$warns = static fn( array $state ): bool => 1 === preg_match( '/避免重複繳款|請不要再付一次/u', (string) ( $state['warning'] ?? '' ) );
+
 	$order = YSOrder::find( 7 );
 	$before = bankid_pair_snapshot();
 	$listing = Checkout::repay_payment_gateways( $order, [], false, false, 7 )['gateways'];
 	$primary_view = Checkout::repay_view_state( $order, $primary );
 	if ( ! isset( $listing[ $primary ], $listing[ $extra ] ) || true !== ( $primary_view['actionable'] ?? false )
-		|| ! str_contains( (string) ( $primary_view['warning'] ?? '' ), '避免重複繳款' ) ) {
+		|| ! $warns( $primary_view ) ) {
 		throw new RuntimeException( '主要方式仍須可重付，而且主要／新增方式都已通過真 Core 可用清單：'
 			. wp_json_encode( [ 'listing' => array_keys( $listing ), 'view' => $primary_view ] ) );
 	}
@@ -296,7 +299,7 @@ try {
 	$view = Checkout::repay_view_state( $order, $extra );
 	$check(
 		true === ( $view['actionable'] ?? false ) && 'repay_ready' === ( $view['outcome'] ?? '' )
-			&& str_contains( (string) ( $view['warning'] ?? '' ), '避免重複繳款' )
+			&& $warns( $view )
 			&& $before === bankid_pair_snapshot(),
 		'B1 newly registered bank remains actionable and warns with an OPEN ECPay predecessor without writes',
 		$view

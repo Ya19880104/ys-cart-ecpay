@@ -1,6 +1,6 @@
 <?php
 /**
- * v064 — ECPay ATM/CVS payment references stay type-correct.
+ * v064 — ECPay ATM/CVS/barcode payment references stay type-correct.
  *
  * This executes the production callback and reconciliation mappers through
  * reflection.  BankCode is bank metadata, never a payment reference, and a
@@ -200,6 +200,43 @@ namespace {
 			echo '  got ' . var_export( $from_callback, true ) . '／' . var_export( $from_query, true ) . "\n";
 		}
 	}
+
+	// A7：超商條碼沒有繳費代碼（PaymentNo 是空白），要繳的是 Barcode1、Barcode2、Barcode3 三段（官方格式 9、16、15 碼）。
+	// 交給核心的 pay_no 是三段依序用「|」接起來，期限照 ExpireDate 原字。
+	$barcode = [
+		'PaymentType' => 'BARCODE_BARCODE',
+		'PaymentNo'   => '',
+		'Barcode1'    => '151230690',
+		'Barcode2'    => '0306250000000018',
+		'Barcode3'    => '122900000000419',
+		'ExpireDate'  => '2026/12/30 23:59:59',
+	];
+	$from_type    = $map_callback( $barcode, '' );
+	$from_gateway = $map_callback( [ 'PaymentType' => '' ] + $barcode, 'ys_ec_ecpay_barcode' );
+	$joined       = '151230690|0306250000000018|122900000000419';
+	$a7_ok        = $joined === ( $from_type['pay_no'] ?? null ) && $joined === ( $from_gateway['pay_no'] ?? null )
+		&& '2026/12/30 23:59:59' === ( $from_type['expire_date'] ?? null ) && ! array_key_exists( 'bank_type', $from_type );
+	$assert( $a7_ok, 'A7 barcode callback joins Barcode1-3 in order as pay_no and keeps ExpireDate' );
+	if ( ! $a7_ok ) {
+		echo '  got ' . json_encode( [ $from_type, $from_gateway ] ) . "\n";
+	}
+
+	// A8：三段少一段或格式不對時不交出 pay_no，已存的代碼留著；查單回應沒有條碼欄位，也一樣留著。
+	$partial = [];
+	foreach ( [ 'Barcode1', 'Barcode2', 'Barcode3' ] as $segment ) {
+		$partial[ $segment . ' 空白' ] = $map_callback( [ $segment => '' ] + $barcode, 'ys_ec_ecpay_barcode' );
+		$partial[ $segment . ' 沒有' ] = $map_callback( array_diff_key( $barcode, [ $segment => true ] ), 'ys_ec_ecpay_barcode' );
+		$partial[ $segment . ' 含分隔字' ] = $map_callback( [ $segment => '12|34' ] + $barcode, 'ys_ec_ecpay_barcode' );
+	}
+	$partial['查單'] = $map_query( [ 'PaymentType' => 'BARCODE_BARCODE', 'TradeStatus' => '0', 'PaymentNo' => '' ], 'ys_ec_ecpay_barcode' );
+	$leaked = array_keys( array_filter( $partial, static fn( array $fresh ): bool => array_key_exists( 'pay_no', $fresh ) ) );
+	$assert( [] === $leaked, 'A8 an incomplete barcode or a query without barcodes never replaces the stored pay_no' . ( [] === $leaked ? '' : ' -- ' . implode( ', ', $leaked ) ) );
+
+	// A9：超商代碼的通知會帶空白的 Barcode1～3，仍用 PaymentNo。
+	$assert(
+		'009988776655' === ( $map_callback( $cvs + [ 'Barcode1' => '', 'Barcode2' => '', 'Barcode3' => '' ], 'ys_ec_ecpay_cvs' )['pay_no'] ?? null ),
+		'A9 a CVS callback with blank Barcode1-3 still uses PaymentNo'
+	);
 
 	echo "\noffline payment reference mapping: {$pass} PASS / {$fail} FAIL\n";
 	exit( $fail > 0 ? 1 : 0 );

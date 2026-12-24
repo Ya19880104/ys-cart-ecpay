@@ -939,6 +939,12 @@ namespace {
 	$late_mark     = 'mark_paid:webhook_ecpay_notify_late';
 	$marker_entry  = static fn(string $attempt): array => [['trade_no' => 'LOCAL-TRADE-1', 'amount' => 100, 'source' => 'ecpay_notify', 'attempt' => $attempt]];
 	$late_entry    = static fn(string $attempt, string $kind): array => [['trade_no' => 'LOCAL-TRADE-1', 'amount' => 100, 'source' => 'ecpay_notify', 'attempt' => $attempt, 'kind' => $kind]];
+	// 核心沒有 notify_unmatched_payment()（這裡的替身就沒有）：對不上的已付款由外掛在訂單加一則備註；付款資料與回應照舊。
+	$unmatched_ok  = static function (array $p, string $reason) use ($json): bool {
+		$notes = $json($p['notes-write'][0] ?? '');
+		return [$reason] === ($p['log:critical'] ?? null) && is_array($notes) && 1 === count($notes)
+			&& str_contains((string) ($notes[0]['note'] ?? ''), '但金額或編號和這張訂單對不上，沒有入帳');
+	};
 	/** 記錄與訂單備註在同一次寫入：備註是 warning、帶 MerchantTradeNo／TradeNo／金額、寫明不會自動退款與該種情況的關鍵句。 */
 	$note_ok       = static function (array $p, string $phrase) use ($json): bool {
 		$notes = $json($p['notes-write'][0] ?? '');
@@ -1074,15 +1080,15 @@ namespace {
 		array_merge($unbound_head, ['query:YS7TLOCAL', 'log:warning', 'http:500']));
 	$cell('A-QUERY-UNKNOWN 查單結果不明：不呼叫核心，0|Verification Pending', 'query-unknown', $pending_body,
 		array_merge($unbound_head, ['query:YS7TLOCAL', 'log:warning', 'http:500']));
-	$cell('A-QUERY-AMOUNT 查單金額與通知不同：CRITICAL、500、不呼叫核心', 'query-amount', $persist_fail,
-		array_merge($unbound_head, ['query:YS7TLOCAL', 'log:critical', 'http:500']),
-		static fn(array $p): bool => ['provider_query_mismatch'] === ($p['log:critical'] ?? null));
-	$cell('A-QUERY-TRADE 查單 TradeNo 與通知不同：CRITICAL、500、不呼叫核心', 'query-trade', $persist_fail,
-		array_merge($unbound_head, ['query:YS7TLOCAL', 'log:critical', 'http:500']),
-		static fn(array $p): bool => ['provider_query_mismatch'] === ($p['log:critical'] ?? null));
-	$cell('A-NO-TRADENO 沒帶 TradeNo：不查單、不呼叫核心，CRITICAL、500', 'no-tradeno', $persist_fail,
-		array_merge($unbound_head, ['log:critical', 'http:500']),
-		static fn(array $p): bool => ['trade_no_missing'] === ($p['log:critical'] ?? null));
+	$cell('A-QUERY-AMOUNT 查單金額與通知不同：CRITICAL、訂單備註、500、不呼叫核心', 'query-amount', $persist_fail,
+		array_merge($unbound_head, ['query:YS7TLOCAL', 'log:critical', 'core-note', 'notes-write', 'http:500']),
+		static fn(array $p): bool => $unmatched_ok($p, 'provider_query_mismatch'));
+	$cell('A-QUERY-TRADE 查單 TradeNo 與通知不同：CRITICAL、訂單備註、500、不呼叫核心', 'query-trade', $persist_fail,
+		array_merge($unbound_head, ['query:YS7TLOCAL', 'log:critical', 'core-note', 'notes-write', 'http:500']),
+		static fn(array $p): bool => $unmatched_ok($p, 'provider_query_mismatch'));
+	$cell('A-NO-TRADENO 沒帶 TradeNo：不查單、不呼叫核心，CRITICAL、訂單備註、500', 'no-tradeno', $persist_fail,
+		array_merge($unbound_head, ['log:critical', 'core-note', 'notes-write', 'http:500']),
+		static fn(array $p): bool => $unmatched_ok($p, 'trade_no_missing'));
 	$cell('A-CORE-RETRYABLE 核心回可重試錯誤：CRITICAL（寫入失敗那一筆，不是 unapplied）、500', 'core-retryable', $persist_fail,
 		array_merge($unbound_head, ['query:YS7TLOCAL', $late_mark, 'guard:failure', 'log:critical', 'http:500']),
 		static fn(array $p): bool => ! isset($p['log:critical']));
@@ -1139,9 +1145,9 @@ namespace {
 		array_merge($unbound_head, ['query:YS7TLOCAL', $late_mark, 'guard:failure', 'core-refused:pending', 'core-note', 'late-record:pending', 'notes-write', 'log:critical', 'http:200']),
 		static fn(array $p): bool => $late_entry('attempt_unbound', 'unattributed') === $json($p['late-record:pending'][0] ?? '')
 			&& $note_ok($p, '對不上') && ['core_refused'] === ($p['log:critical'] ?? null));
-	$cell('A-DUP-QUERY-AMOUNT 訂單已由他筆付清、查單金額不同：不寫，CRITICAL、500', 'dup-query-amount', $persist_fail,
-		array_merge($unbound_head, ['query:YS7TLOCAL', 'log:critical', 'http:500']),
-		static fn(array $p): bool => ['provider_query_mismatch'] === ($p['log:critical'] ?? null));
+	$cell('A-DUP-QUERY-AMOUNT 訂單已由他筆付清、查單金額不同：付款資料不動，CRITICAL、訂單備註、500', 'dup-query-amount', $persist_fail,
+		array_merge($unbound_head, ['query:YS7TLOCAL', 'log:critical', 'core-note', 'notes-write', 'http:500']),
+		static fn(array $p): bool => $unmatched_ok($p, 'provider_query_mismatch'));
 	// 下面四格原本不發 late-success：紀錄已落盤、但沒有拿到這一次新增成功（重送早退、寫入當下並行的同一筆已記好、CAS 輸掉後重讀已記好）
 	// 時不通知核心，店家核對信永遠不會補寄。改成這一筆在晚到付款記錄裡就通知（核心以通知認領去重），所以多一個 late-success。
 	$cell('A-RECORD-REPLAY 已歸檔、同一筆已記錄：不查單、不寫，再通知核心一次，ACK', 'record-replay', $ok_body,

@@ -26,6 +26,11 @@ a request without it lands on a *different, empty* cart than the one you built.
 The token must be the 32-character value the core cart API issued; anything else
 is ignored (it would otherwise let any string mint a cart).
 
+A guest who picks a store and then registers or logs in during checkout keeps that
+store: the member's checkout request must still carry the same guest token (cookie
+or `X-YS-Guest-Token`) that opened the map. Without it the selection belongs to
+nobody the server can identify, and the store has to be picked again.
+
 ## Requesting the map form
 
 `payment_method` is **required**. ECPay filters the store list by whether the
@@ -173,12 +178,16 @@ limiter is unavailable the endpoint fails safe and still serves the claim.
 
 The store id in the payload is just a string the browser can edit. The server
 therefore keeps the authoritative record (owner, cart scope, shipping method,
-subtype, store, collection mode, exact payment method) and hands the client an
-opaque token.
+subtype, store, collection mode) and hands the client an opaque token.
 
 **Checkout must send it back as `ecpay_store_token`.** Without it — or with a
-token whose payment method, shipping method, store or cart scope no longer
+token whose collection mode, shipping method, store or cart scope no longer
 match — checkout is rejected with a "please re-select the store" error.
+
+`collection_mode` is `Y` when the store was picked for cash on delivery
+(`ys_ec_cod`) and `N` for every other payment method. It is the only payment-related
+parameter of the ECPay map (`IsCollection`), so a store picked with one prepaid
+method stays valid for any other prepaid method.
 
 The token is consumed **once, at the moment the order is created** — not during
 field validation. So a checkout that fails on some *other* field (a malformed
@@ -229,9 +238,11 @@ a relative URL on the SPA origin. Requests use `credentials: 'include'`. Configu
 headless CORS allowlist for the SPA origin; cookie-authenticated writes also need
 `setWpNonce()`, while guests use the same 32-character guest token throughout.
 
-If the customer changes the payment method after picking a store, open the map
-again — the old token is bound to the previous payment method and will be
-rejected.
+Switching between prepaid methods (credit card, ATM, LINE Pay …) after picking a
+store needs nothing. Switching to or from cash on delivery does: clear the
+displayed store and open the map again, because the token's `collection_mode` no
+longer matches and checkout will reject it. Switching back before re-selecting
+makes the original token valid again until it expires.
 
 ## Surfaces the browser must not call
 

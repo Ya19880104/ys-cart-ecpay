@@ -5,7 +5,8 @@
  * 使用者 12-10：後台設定頁最上方的紅色提示（「綠界：已結束的訂單收到付款，店家通知信沒有寄出。…清除提示」）造成困擾，
  * 這種提示不要做成全頁橫幅。拿掉後台提示（admin_notices 與清除入口），也不再寫提示用的 option；事件照樣留在那張訂單的訂單紀錄
  * （外掛那一則訂單備註後面接一句一般文字的說明，見 v081／v082／v085 的流程格），並記一筆 error log。
- *   B-*  後台提示整個拿掉：類別檔不在、src 沒有任何 admin_notices、沒有提示 option 與清除入口的鍵、Plugin::init() 不註冊。
+ *   B-*  後台提示整個拿掉：類別檔不在、沒有提示 option 與清除入口的鍵、Plugin::init() 不註冊。src 只有一處用到 admin_notices：
+ *        綠界設定存檔後回到「供應商管理」說明結果（v119），不是這種提示。
  *   N-*  接在訂單備註後面的說明（期望值全部手寫，一般文字、不寫「核心」）。
  *   R-*  店家信沒寄出時的原因判斷（核心範本服務替身）。
  *   L-*  report_mail_not_sent()：只記 error log（寫明已記在訂單紀錄、不提後台提示），不碰任何 option。
@@ -100,7 +101,10 @@ namespace {
 	// ── B：後台提示整個拿掉 ──
 	$src = $src_files();
 	$assert( ! is_file( $root . '/src/Admin/EcpayPaidAfterCloseMailNotice.php' ), 'B1 後台提示類別檔已移除（src/Admin/EcpayPaidAfterCloseMailNotice.php 不在）' );
-	$assert( [] === $matching( $src, 'admin_notices' ), 'B2 src 底下沒有任何 admin_notices（後台全頁提示）', $matching( $src, 'admin_notices' ) );
+	$assert( [ 'src/Admin/EcpaySettings.php' ] === $matching( $src, 'admin_notices' )
+		&& 1 === substr_count( $src['src/Admin/EcpaySettings.php'], 'admin_notices' )
+		&& str_contains( $src['src/Admin/EcpaySettings.php'], "add_action( 'admin_notices', [ __CLASS__, 'render_providers_page_notice' ], 10, 0 );" ),
+		'B2 src 底下的 admin_notices 只有設定存檔後回供應商管理的那一處，沒有訂單收款的後台提示', $matching( $src, 'admin_notices' ) );
 	$templates = [];
 	foreach ( glob( $root . '/templates/admin/*.php' ) ?: [] as $path ) {
 		$templates[ basename( $path ) ] = (string) file_get_contents( $path );

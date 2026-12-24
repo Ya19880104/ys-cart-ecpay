@@ -153,6 +153,10 @@ final class EcpayPaymentController {
 		if ( $received_amount <= 0
 			|| ( array_key_exists( 'ecpay_charged_amount', $detail_now )
 				&& EcpayAmount::from_wire( $charged ) !== $received_amount ) ) {
+			// 綠界已收到錢（RtnCode 1；模擬付款上面已回覆）、金額對不上：回應不變，另交核心留備註、通知店家。
+			if ( EcpayPaymentAttempt::ACTION_SUCCESS === $action ) {
+				$this->notify_unmatched( $order, $params );
+			}
 			$this->respond_text( '0|Amount Mismatch', 400 );
 		}
 		$callback_claim = EcpayPaymentAttempt::callback_claim(
@@ -208,6 +212,7 @@ final class EcpayPaymentController {
 				YSLogger::error( 'ecpay', 'CRITICAL: 付款成功通知未帶 TradeNo，拒絕 ACK', [
 					'order_id' => (int) $order->id,
 				] );
+				$this->notify_unmatched( $order, $params );
 				$this->respond_text( '0|Persist Failed', 500 );
 				return;
 			}
@@ -513,11 +518,43 @@ final class EcpayPaymentController {
 			YSOrder::issue_tks_token( (int) $order->id );
 			$url = EcpgOrderContext::thank_you_url( $order );
 		} else {
-			$url = home_url( '/checkout/' );
+			$order = $verified ? $this->find_order_of_earlier_payment( $params, $verified_identity ) : null;
+			$url   = $order ? EcpgOrderContext::thank_you_url( $order ) : self::order_lookup_url();
 		}
 
 		wp_safe_redirect( $url );
 		exit;
+	}
+
+	/**
+	 * 訂單重新付款後，顧客才把先前那個綠界付款頁付完：用先前的編號找回同一張訂單，頁面寫什麼由核心決定。
+	 *
+	 * 只負責帶路，不發瀏覽憑證：先前的付款不能當作「可以看這張訂單」的證明，照核心原本的訪客憑證與登入規則。
+	 * 感謝頁網址帶訂單金鑰，所以那一次的金額、商店代號、環境也要和建單時相同，才帶回這張訂單。
+	 *
+	 * @param array<string,string>                         $params
+	 * @param array{merchant_id:string,environment:string} $verified_identity
+	 */
+	private function find_order_of_earlier_payment( array $params, array $verified_identity ): ?object {
+		$merchant_trade_no = (string) ( $params['MerchantTradeNo'] ?? '' );
+		$order  = $this->find_order_by_merchant_trade_no( $merchant_trade_no );
+		$detail = $order ? OrderPaymentDetail::read( (int) $order->id ) : null;
+		return null !== $detail && EcpayPaymentAttempt::historical_callback_matches(
+			$order,
+			$detail,
+			$merchant_trade_no,
+			EcpayAmount::from_wire( $params['TradeAmt'] ?? null ) ?? 0,
+			$verified_identity['merchant_id'],
+			$verified_identity['environment']
+		) ? $order : null;
+	}
+
+	/** 認不出是哪張訂單時的去處：核心的訂單查詢頁。 */
+	private static function order_lookup_url(): string {
+		$resolver = '\YangSheep\Ecommerce\Services\Setup\YSPageResolver';
+		return class_exists( $resolver ) && method_exists( $resolver, 'url' )
+			? (string) $resolver::url( 'order_lookup', 'order-lookup/' )
+			: home_url( '/order-lookup/' );
 	}
 
 	/**
@@ -643,12 +680,27 @@ final class EcpayPaymentController {
 			|| 1 === preg_match( '/^ATM(?:_|$)/D', $payment_type );
 		$is_cvs       = 'ys_ec_ecpay_cvs' === strtolower( trim( $gateway_id ) )
 			|| 1 === preg_match( '/^CVS(?:_|$)/D', $payment_type );
+		$is_barcode   = 'ys_ec_ecpay_barcode' === strtolower( trim( $gateway_id ) )
+			|| 1 === preg_match( '/^BARCODE(?:_|$)/D', $payment_type );
 
 		if ( $is_atm ) {
 			return trim( (string) ( $params['vAccount'] ?? '' ) );
 		}
 		if ( $is_cvs ) {
 			return trim( (string) ( $params['PaymentNo'] ?? '' ) );
+		}
+		if ( $is_barcode ) {
+			// 條碼的 PaymentNo 是空白，要繳的是 Barcode1～3 三段；核心的條碼繳費資訊讀「|」接起來的一組。
+			// 缺任何一段都不能繳費：不交出代碼，已存的留著。
+			$segments = [];
+			foreach ( [ 'Barcode1', 'Barcode2', 'Barcode3' ] as $key ) {
+				$segment = trim( (string) ( $params[ $key ] ?? '' ) );
+				if ( 1 !== preg_match( '/^[0-9A-Z]+$/D', $segment ) ) {
+					return '';
+				}
+				$segments[] = $segment;
+			}
+			return implode( '|', $segments );
 		}
 
 		return trim( (string) ( $params['PaymentNo'] ?? '' ) );
@@ -728,6 +780,20 @@ final class EcpayPaymentController {
 				|| hash_equals( (string) ( $detail['ecpay_merchant_trade_no'] ?? '' ), $merchant_trade_no ) );
 	}
 
+	/**
+	 * 已驗章、RtnCode 1、不是模擬付款，但金額或編號和訂單對不上：交核心留訂單備註、寄店家信。
+	 *
+	 * @param array<string,string> $params
+	 */
+	private function notify_unmatched( object $order, array $params ): void {
+		EcpgSettlement::notify_core_unmatched(
+			(int) $order->id,
+			(string) ( $params['MerchantTradeNo'] ?? '' ),
+			trim( sanitize_text_field( (string) ( $params['TradeNo'] ?? '' ) ) ),
+			$params['TradeAmt'] ?? null
+		);
+	}
+
 	/** @param array<string,string> $params */
 	private function intercept_late_callback(
 		object $order,
@@ -801,6 +867,9 @@ final class EcpayPaymentController {
 					$this->respond_text( '0|Persist Failed', 500 );
 					return $result;
 				}
+			} else {
+				// 先前那次付款（例如 ATM、超商代碼）收到錢，但金額或編號和當時的憑據不符：帳本已留證據，另交核心通知店家。
+				$this->notify_unmatched( $order, $params );
 			}
 		}
 

@@ -12,6 +12,8 @@
  *   (b) 憑證未設：上面全部不註冊（沒有憑證就驗不了簽章、查不了單）。
  *   (c) 簽章錯誤：v024 的 route-off-invalid-cmv 格（handler 照舊擋）。
  *   (d) 方式全關不准建新單：閘道不註冊、站內付付款頁與建立付款的四條路（pay、token、confirm、charge-saved）不註冊。
+ *       例外：能從本站線上退款的一般綠界信用卡照樣註冊，關掉以前收的款才退得了（結帳用付款方式清單擋，不會列出來）；
+ *       站內付會自動續扣，關掉後不註冊。
  *   (e) 重送冪等：v024 的 route-off-replay 格。
  *   另外：provider 關閉、核心 lifecycle 把 provider／capability／method 全關時照樣註冊（只看外掛有在跑與憑證）；
  *   站內付核心能力不足時，站內付回呼照舊不註冊（站內付本來就不能用）。
@@ -39,6 +41,9 @@ namespace {
 		'methods-on-creds'     => [ 'provider' => true, 'methods' => true, 'credentials' => true, 'ecpg_caps' => true, 'lifecycle' => false ],
 		'provider-off-creds'   => [ 'provider' => false, 'methods' => false, 'credentials' => true, 'ecpg_caps' => true, 'lifecycle' => false ],
 		'lifecycle-off-creds'  => [ 'provider' => true, 'methods' => true, 'credentials' => true, 'ecpg_caps' => true, 'lifecycle' => true ],
+		'methods-off-refund'   => [ 'provider' => true, 'methods' => false, 'credentials' => true, 'ecpg_caps' => true, 'lifecycle' => false, 'refund' => true ],
+		'provider-off-refund'  => [ 'provider' => false, 'methods' => false, 'credentials' => true, 'ecpg_caps' => true, 'lifecycle' => false, 'refund' => true ],
+		'refund-no-creds'      => [ 'provider' => true, 'methods' => false, 'credentials' => false, 'ecpg_caps' => true, 'lifecycle' => false, 'refund' => true ],
 		'ecpg-caps-missing'    => [ 'provider' => true, 'methods' => false, 'credentials' => true, 'ecpg_caps' => false, 'lifecycle' => false ],
 		default                => [ 'provider' => true, 'methods' => false, 'credentials' => true, 'ecpg_caps' => true, 'lifecycle' => false ],
 	};
@@ -76,7 +81,10 @@ namespace YangSheep\YSCartEcpay\Support {
 }
 
 namespace YangSheep\YSCartEcpay\Payment {
-	abstract class EcpayGatewayBase {}
+	/** refund＝兩個付款方式都說自己能線上退款（真的站內付不能；這裡放寬，證明關掉後不註冊靠的不只是退款能力）。 */
+	abstract class EcpayGatewayBase {
+		public function supports_gateway_refund(): bool { return (bool) ( $GLOBALS['v074']['refund'] ?? false ); }
+	}
 	final class V074AioGateway extends EcpayGatewayBase {}
 	final class V074EcpgGateway extends EcpayGatewayBase {}
 	final class EcpayPaymentCatalog {
@@ -210,6 +218,14 @@ namespace {
 
 	$res = $run( 'provider-off-creds' );
 	$check( 'provider switched off (legacy Settings::enabled), credentials saved → notify/callback routes and reconcilers still register; no gateway', $shape( $res, [], 1, 0, 1, $reconcilers ), $res );
+
+	foreach ( [ 'methods-off-refund' => 'every payment method off', 'provider-off-refund' => 'provider switched off' ] as $scenario => $label ) {
+		$res = $run( $scenario );
+		$check( "(d) {$label}, credit card can refund online, credentials saved → only the credit gateway registers (refunds of earlier orders), ECPG gateway and checkout routes stay off", $shape( $res, [ $aio ], 1, 0, 1, $reconcilers ), $res );
+	}
+
+	$res = $run( 'refund-no-creds' );
+	$check( '(d) every payment method off, credit card can refund online but credentials not saved → no gateway', $shape( $res, [], 0, 0, 0, [] ), $res );
 
 	$res = $run( 'lifecycle-off-creds' );
 	$check( 'Core provider lifecycle with provider, payment capability and every method off, credentials saved → notify/callback routes and reconcilers still register; no gateway, no ECPG checkout route', $shape( $res, [], 1, 0, 1, $reconcilers ), $res );

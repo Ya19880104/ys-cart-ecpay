@@ -1178,7 +1178,7 @@ final class EcpayPaymentAttempt {
 	}
 
 	/** 這個送出編號是不是目前那一次（目前付款嘗試的 id、根層兩個送出編號欄位任一個）。 */
-	private static function is_current_merchant_trade_no( array $detail, string $merchant_trade_no ): bool {
+	public static function is_current_merchant_trade_no( array $detail, string $merchant_trade_no ): bool {
 		$attempt = class_exists( YSPaymentAttempt::class ) ? YSPaymentAttempt::current( $detail ) : [];
 		$id      = $attempt['id'] ?? null;
 		if ( is_string( $id ) && '' !== $id && hash_equals( $id, $merchant_trade_no ) ) {
@@ -1832,6 +1832,49 @@ final class EcpayPaymentAttempt {
 			[ 'gateway_id', 'payment_method' ]
 		);
 		return $outcome->is_persisted() && 'released' === $outcome->get_decision();
+	}
+
+	/**
+	 * YS CART 3.0.6 的 ys_ec_page_payment_unsent：站內付在本站頁面刷卡，付款確認從來沒有送給綠界時回 true，其他一律原樣回傳。
+	 *
+	 * 扣款只發生在付款確認（confirm()、charge_saved()）之後，送出前一定先寫 ecpay_browser_authorization（claim_browser_authorization()、
+	 * authorize_browser_send()，寫入時核對訂單還是待付款、這次付款沒有被新的付款取代），所以沒有這個鍵就是沒有送出；有這個鍵，不論狀態、
+	 * 讀不讀得懂，都不說沒有送出。0.5.10 之前開的付款頁沒有這個鍵，升級後分不出送過沒有：編號要由 0.5.16 起的登記發出才算。
+	 *
+	 * 核心在改訂單的寫入條件裡呼叫：只看傳入的明細，不讀寫資料庫、不連線。
+	 */
+	public static function hosted_card_unsent( mixed $unsent, mixed $detail = [], mixed $provider = '', mixed $gateway_id = '' ): mixed {
+		return self::is_current_hosted_card_payment( $detail, $provider, $gateway_id )
+			&& ! array_key_exists( 'ecpay_browser_authorization', YSPaymentDispatch::current( $detail ) )
+			&& is_callable( [ YSPaymentMerchantTradeNo::class, 'issued' ] )
+			&& YSPaymentMerchantTradeNo::issued( $detail, 'ecpay', $detail['ecpay_merchant_trade_no'] )
+			? true : $unsent;
+	}
+
+	/**
+	 * YS CART 3.0.6 的 ys_ec_payment_charge_sent：站內付的付款確認已送給綠界、還沒有結果時，回送出時間（送出前就記下的 sent_at）。
+	 * 綠界要求銀行驗證、已把顧客交給銀行頁面（handed_off）的還沒扣款，不算；沒有送出或不是這種付款，一律原樣回傳。
+	 */
+	public static function hosted_card_charge_sent( mixed $charge, mixed $detail = [], mixed $provider = '', mixed $gateway_id = '' ): mixed {
+		if ( ! self::is_current_hosted_card_payment( $detail, $provider, $gateway_id ) ) {
+			return $charge;
+		}
+		$authorization = YSPaymentDispatch::current( $detail )['ecpay_browser_authorization'] ?? null;
+		$sent_at       = is_array( $authorization ) && 'sent' === ( $authorization['state'] ?? null ) ? ( $authorization['sent_at'] ?? null ) : null;
+		return is_int( $sent_at ) && $sent_at > 0 ? [ 'first' => $sent_at, 'last' => $sent_at, 'name' => '' ] : $charge;
+	}
+
+	/** 顧客在本站付款頁刷卡的那一次付款，而且明細上的綠界欄位屬於目前這一次。續約單與本站幕後扣款（token_charge）不算。 */
+	private static function is_current_hosted_card_payment( mixed $detail, mixed $provider, mixed $gateway_id ): bool {
+		if ( 'ecpay' !== $provider || 'ys_ec_ecpay_ecpg_credit' !== $gateway_id || ! is_array( $detail )
+			|| 'subscription_renewal' === ( $detail['type'] ?? null )
+			|| ! in_array( $detail['ecpay_ecpg_flow'] ?? null, [ 'pay', 'bind' ], true ) ) {
+			return false;
+		}
+		$operation = $detail['ecpay_operation_key'] ?? null;
+		$number    = $detail['ecpay_merchant_trade_no'] ?? null;
+		return is_string( $operation ) && '' !== $operation && $operation === ( YSPaymentDispatch::current( $detail )['operation_key'] ?? null )
+			&& is_string( $number ) && '' !== $number && $number === ( YSPaymentAttempt::current( $detail )['id'] ?? null );
 	}
 
 	/** @return array{schema:int,entries:array<string,array<string,mixed>>}|null */

@@ -1692,6 +1692,8 @@ namespace {
 	$late_of  = static fn (): mixed => OrderPaymentDetail::$details[42]['ecpay_ecpg_late_paid'] ?? null;
 	$late_actions = static fn (): array => $GLOBALS['ys_late_success_actions'];
 	$notes_of = static fn (): mixed => OrderPaymentDetail::$details[42]['notes'] ?? null;
+	// 核心沒有 notify_unmatched_payment()（這裡的替身就沒有）：對不上的已付款由外掛在訂單加一則備註，付款資料照舊不動。
+	$unmatched_noted = static fn (): bool => is_array( $notes_of() ) && 1 === count( $notes_of() ) && str_contains( (string) ( $notes_of()[0]['note'] ?? '' ), '但金額或編號和這張訂單對不上，沒有入帳' );
 	$recorded = static function ( array $r, string $kind, string $attempt ) use ( $criticals, $late_of, $notes_of ): bool {
 		$late  = $late_of();
 		$notes = $notes_of();
@@ -1994,7 +1996,7 @@ namespace {
 	$keep_logs();
 
 	[ $r, $order ] = $apply( 'archived_query_amount' );
-	$assert( $not_applied( $r ) && 1 === count( $GLOBALS['ys_queries'] ) && null === $late_of() && null === $notes_of(), 'L-ARCHIVED-MISMATCH archived attempt + query amount differs → unapplied (retryable), nothing written', [ $r, OrderPaymentDetail::$details[42] ?? null ] );
+	$assert( $not_applied( $r ) && 1 === count( $GLOBALS['ys_queries'] ) && null === $late_of() && $unmatched_noted(), 'L-ARCHIVED-MISMATCH archived attempt + query amount differs → unapplied (retryable), one order note, no payment record', [ $r, OrderPaymentDetail::$details[42] ?? null ] );
 	$keep_logs();
 
 	[ $r, $order ] = $apply( 'archived_unreadable' );
@@ -2201,7 +2203,7 @@ namespace {
 	$assert( 'unverified' === $r['status'] && true === $r['retryable'] && 1 === count( $GLOBALS['ys_queries'] ) && null === $late_of() && null === $notes_of(), 'R1-ARCHIVED-UNVERIFIED archived, proof-ready detail, query timed out → unverified, nothing written', [ $r, OrderPaymentDetail::$details[42] ?? null ] );
 	$keep_logs();
 	[ $r, $order ] = $apply( 'r1_core_query_amount' );
-	$assert( $not_applied( $r ) && [] === YSPaymentLifecycleService::$calls && null === $late_of() && null === $notes_of(), 'R1-CORE-MISMATCH proof-ready detail but the query amount differs → unapplied (retryable), nothing written', [ $r, OrderPaymentDetail::$details[42] ?? null ] );
+	$assert( $not_applied( $r ) && [] === YSPaymentLifecycleService::$calls && null === $late_of() && $unmatched_noted(), 'R1-CORE-MISMATCH proof-ready detail but the query amount differs → unapplied (retryable), one order note, no payment record', [ $r, OrderPaymentDetail::$details[42] ?? null ] );
 	$keep_logs();
 	[ $r, $order ] = $apply( 'r1_archived_replay' );
 	$assert( 'already_paid' === $r['status'] && false === $r['retryable'] && [] === $GLOBALS['ys_queries'] && 1 === count( (array) $late_of() ) && null === $notes_of() && [] === $criticals(), 'R1-ARCHIVED-REPLAY the same payment already recorded as same_payment → already_paid without a query, nothing new written', [ $r, OrderPaymentDetail::$details[42] ?? null ] );

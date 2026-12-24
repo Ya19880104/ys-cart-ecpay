@@ -7,6 +7,7 @@ defined( 'ABSPATH' ) || exit;
 
 use YangSheep\Ecommerce\Models\YSOrder;
 use YangSheep\Ecommerce\Utils\YSLogger;
+use YangSheep\YSCartEcpay\Plugin;
 use YangSheep\YSCartEcpay\Support\OrderPaymentDetail;
 use YangSheep\YSCartEcpay\Support\Settings;
 use YangSheep\YSCartEcpay\Support\Utf8Text;
@@ -16,7 +17,24 @@ final class EcpayCreditGateway extends EcpayGatewayBase {
 		return 'ys_ec_ecpay_credit';
 	}
 
+	/**
+	 * 關掉後仍登記、只用來退款時（Plugin::register_gateways()），YS CART 後台「金流設置」那一列照實說明。
+	 * 只看供應商與方式的開關；付款憑證沒填不算關閉。結帳不會列出關掉的方式。
+	 * 那一列在「金流設置」按得回來時用一般說明，還鎖著的才寫只用來退款。
+	 */
+	public function get_description(): string {
+		$state     = '\YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState';
+		$lifecycle = class_exists( $state );
+		if ( ! ( $lifecycle ? $state::is_capability_enabled( 'ys_ecpay', 'payment', Plugin::manifest() ) : Settings::enabled() ) ) {
+			return __( '供應商已關閉，只用來處理先前訂單的退款。', 'ys-cart-ecpay' );
+		}
+		if ( ! ( $lifecycle ? $state::is_method_enabled( 'payment', $this->get_id(), Plugin::manifest() ) : Settings::gateway_enabled( $this->gateway_key() ) )
+			&& ! ( Plugin::is_payment_setup_screen() && $this->is_enabled() ) ) {
+			return __( '這個付款方式已關閉，只用來處理先前訂單的退款。', 'ys-cart-ecpay' );
+		}
 
+		return parent::get_description();
+	}
 
 	/** 啟用自動退款的設定鍵（預設關閉）。 */
 	public const AUTO_REFUND_OPTION = 'ys_ec_ecpay_auto_refund_enabled';

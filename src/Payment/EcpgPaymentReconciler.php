@@ -32,7 +32,7 @@ final class EcpgPaymentReconciler implements YSPaymentReconcilerInterface {
 		return $this->reconcile_existing( $order );
 	}
 
-	/** Existing actions, DTOs and raw response remain unchanged for older callers. */
+	/** Existing actions, DTOs and raw response remain unchanged for older callers; Core's observation is added only to an unverified paid answer (unverified()) and to a verified unpaid one. */
 	private function reconcile_existing( object $order ): YSPaymentReconcileResult {
 		$detail = $this->payment_detail( $order );
 		$merchant_trade_no = (string) ( $detail['ecpay_merchant_trade_no'] ?? $detail['mer_trade_no'] ?? '' );
@@ -58,30 +58,58 @@ final class EcpgPaymentReconciler implements YSPaymentReconcilerInterface {
 		if ( '' === $expected_merchant
 			|| ! hash_equals( $expected_merchant, $merchant_id )
 			|| ! hash_equals( $merchant_trade_no, $reported_trade_no ) ) {
-			return YSPaymentReconcileResult::error( '綠界回覆的商店代號或訂單編號和這張訂單不符，這次查詢結果沒有採用。', null, $data );
+			return $this->unverified( '綠界回覆的商店代號或訂單編號和這張訂單不符，這次查詢結果沒有採用。', $data, $merchant_trade_no );
 		}
 
 		$expected_amount = EcpayAmount::from_wire( $detail['ecpay_charged_amount'] ?? null );
 		$reported_amount = EcpayAmount::from_wire( $order_info['TradeAmt'] ?? null );
 		if ( null === $expected_amount || null === $reported_amount || $expected_amount !== $reported_amount ) {
-			return YSPaymentReconcileResult::error( '綠界回覆的金額和這張訂單的付款金額對不上，這次查詢結果沒有採用。', null, $data );
+			return $this->unverified( '綠界回覆的金額和這張訂單的付款金額對不上，這次查詢結果沒有採用。', $data, $merchant_trade_no );
 		}
 
 		$payment_detail = $this->detail_from_query( $data, $merchant_trade_no, $reported_amount );
 		$trade_status = EcpgClient::trade_status( $data );
 		if ( '1' === $trade_status ) {
 			if ( '' === (string) ( $order_info['TradeNo'] ?? '' ) ) {
-				return YSPaymentReconcileResult::error( '綠界回覆這筆交易已付款，但沒有附交易編號，這次查詢結果沒有採用。', null, $data );
+				return $this->unverified( '綠界回覆這筆交易已付款，但沒有附交易編號，這次查詢結果沒有採用。', $data, $merchant_trade_no );
 			}
 			return YSPaymentReconcileResult::paid( $payment_detail, '綠界回覆這筆交易已付款。', $data );
 		}
 		if ( '0' === $trade_status ) {
-			return YSPaymentReconcileResult::hold( '綠界回覆有這筆交易，但還沒有付款。', $payment_detail, $data );
+			$unpaid = YSPaymentReconcileResult::hold( '綠界回覆有這筆交易，但還沒有付款。', $payment_detail, $data );
+			// YS CART 3.0.6：商店、編號、金額都對得上的「還沒付款」是明確的答案，不是沒有查到結果。
+			return method_exists( $unpaid, 'with_observation' ) ? $unpaid->with_observation( [ 'queried' => true, 'return_state' => 'unpaid' ] ) : $unpaid;
 		}
 		$status_note = null === $trade_status || '' === $trade_status
 			? '綠界的回覆裡沒有付款狀態。'
 			: sprintf( '綠界回覆的付款狀態是「%s」，本站沒有對應的處理方式。', $trade_status );
 		return YSPaymentReconcileResult::hold( $status_note, $payment_detail, $data );
+	}
+
+	/**
+	 * 查單結果核對不過，不採用。綠界回覆已付款時，另把付款事實交給核心（YS CART 3.0.6）：錢可能已經收到，核心讓顧客看到
+	 * 「店家正在確認」、不開放重新付款，並通知店家。核心沒有 with_observation() 時照舊只回錯誤。
+	 *
+	 * @param array<string,mixed> $data 綠界回覆解密後的 Data
+	 */
+	private function unverified( string $message, array $data, string $merchant_trade_no ): YSPaymentReconcileResult {
+		$result = YSPaymentReconcileResult::error( $message, null, $data );
+		if ( '1' !== $this->observation['trade_status'] || ! method_exists( $result, 'with_observation' ) ) {
+			return $result;
+		}
+		$info = is_array( $data['OrderInfo'] ?? null ) ? $data['OrderInfo'] : [];
+		$text = static fn ( mixed $value ): string => is_string( $value ) || is_int( $value ) ? (string) $value : '';
+		return $result->with_observation( [
+			'queried'         => true,
+			'return_state'    => 'paid',
+			'blocked_payment' => [
+				'provider_name'   => '綠界',
+				'trade_no'        => $text( $info['TradeNo'] ?? null ),
+				'mer_trade_no'    => $merchant_trade_no,
+				'paid_amount_raw' => $text( $info['TradeAmt'] ?? null ),
+				'currency'        => 'TWD',
+			],
+		] );
 	}
 
 	/** @return array<string,mixed> */

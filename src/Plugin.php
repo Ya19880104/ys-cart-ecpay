@@ -244,9 +244,15 @@ final class Plugin {
 		// 核心 3.0.6 在 init 20 整理訂單來源的回跳網域，這裡（plugins_loaded）先掛上；類別等核心真的套用時才載入。
 		add_filter( 'ys_ec_order_source_return_hosts', [ Support\OrderSourceReturnHosts::class, 'declare_hosts' ] );
 
+		// 感謝頁與會員訂單明細的超商條碼：在 YS CART 顯示的三段文字下補上掃得到的條碼；短代碼真的輸出時才載入類別。
+		add_filter( 'do_shortcode_tag', [ Payment\EcpayBarcodeDisplay::class, 'append_to_shortcode' ], 10, 2 );
+
 		add_filter( 'ys_ec_provider_manifests', [ $this, 'register_manifest' ], 10, 1 );
 		add_filter( 'ys_ec_repay_attempt_history_keys', [ EcpayPaymentAttempt::class, 'contribute_history_keys' ], 10, 4 );
 		add_filter( 'ys_ec_redirect_late_success_recorded', static fn ( $declared, $provider ) => 'ecpay' === $provider ? true : $declared, 10, 2 );
+		// 站內付在本站頁面刷卡：付款確認沒有送到綠界，顧客可以馬上重新付款；送出過、還沒有結果，核心先確認結果才開放（YS CART 3.0.6）。
+		add_filter( 'ys_ec_page_payment_unsent', [ EcpayPaymentAttempt::class, 'hosted_card_unsent' ], 10, 4 );
+		add_filter( 'ys_ec_payment_charge_sent', [ EcpayPaymentAttempt::class, 'hosted_card_charge_sent' ], 10, 4 );
 		add_action( 'ys_ec_register_gateways', [ $this, 'register_gateways' ] );
 		add_action( 'ys_ec_register_shipping_methods', [ $this, 'register_shipping_methods' ] );
 		// 🔴 門市目錄的 production caller（v0.2.13）：沒有這一行，refresh() 只有
@@ -266,6 +272,32 @@ final class Plugin {
 		add_action( 'wp_enqueue_scripts', [ $this, 'register_account_fulfillment_assets' ], 5 );
 		add_action( 'ys_ec_enqueue_account_assets', [ $this, 'enqueue_account_fulfillment_assets' ] );
 		add_filter( 'ys_ec_account_ui_assets', [ $this, 'append_account_fulfillment_assets' ] );
+		// 頁尾的腳本在 20 印出；結帳短代碼在頁面內容裡才載入核心的選店腳本，所以在頁尾才判斷。
+		add_action( 'wp_footer', [ $this, 'enqueue_checkout_store_assets' ], 5 );
+	}
+
+	/** 結帳頁：付款方式在貨到付款與其他方式之間改變時，當場把綠界門市卡改回未選並說明原因。 */
+	public function enqueue_checkout_store_assets(): void {
+		if ( ! wp_script_is( 'ys-ec-store-selector', 'enqueued' ) || ! $this->has_enabled_shipping_methods() ) {
+			return;
+		}
+
+		wp_enqueue_script(
+			'ys-cart-ecpay-checkout-store',
+			YS_CART_ECPAY_URL . 'assets/js/ys-cart-ecpay-checkout-store.js',
+			[ 'ys-ec-store-selector' ],
+			YS_CART_ECPAY_VERSION,
+			true
+		);
+		wp_localize_script(
+			'ys-cart-ecpay-checkout-store',
+			'ysCartEcpayCheckoutStore',
+			[
+				'codMethod'    => EcpayStoreSelector::COD_GATEWAY_ID,
+				'toCollection' => EcpayStoreSelector::RESELECT_FOR_COLLECTION,
+				'toPrepaid'    => EcpayStoreSelector::RESELECT_FOR_PREPAID,
+			]
+		);
 	}
 
 	/** Register the provider adapter without deciding whether the current page needs it. */
@@ -767,18 +799,25 @@ final class Plugin {
 	}
 
 	public function register_gateways(): void {
-		if ( ! class_exists( YSGatewayRegistry::class ) || ! $this->is_payment_enabled() ) {
+		if ( ! class_exists( YSGatewayRegistry::class ) ) {
 			return;
 		}
+		$payment_enabled = $this->is_payment_enabled();
+		$setup_screen    = $payment_enabled && self::is_payment_setup_screen() && Settings::has_payment_credentials();
 
 		// 逐一由型錄註冊。加一個方式＝在型錄加一列，這裡不需要動——
 		// 「型錄加了、註冊忘了」在語法上不可能發生（與物流同一個理由）。
+		// 關掉的方式不給新訂單用（核心結帳與重新付款只列啟用中的方式），但關掉以前收的款還要能退：
+		// 付款憑證還在、又能從本站線上退款的照樣註冊。站內付會自動續扣，關掉後不註冊。
+		// 「金流設置」那一頁另外註冊店家開過、後來關掉的方式（含站內付）：那一列要留著，店家才按得回來。只在那一頁，續扣用不到。
 		foreach ( EcpayPaymentCatalog::all() as $method_id => $descriptor ) {
-			if ( ! $this->is_method_enabled( 'payment', (string) $method_id ) ) {
+			$enabled = $payment_enabled && ( $this->is_method_enabled( 'payment', (string) $method_id )
+				|| ( $setup_screen && Settings::gateway_enabled( (string) $descriptor['alias'] ) ) );
+			if ( ! $enabled && ! Settings::has_payment_credentials() ) {
 				continue;
 			}
 			if ( EcpgOrderContext::GATEWAY_ID === (string) $method_id
-				&& ! self::ecpg_core_requirements()['met'] ) {
+				&& ( ! $enabled || ! self::ecpg_core_requirements()['met'] ) ) {
 				continue;
 			}
 
@@ -788,7 +827,7 @@ final class Plugin {
 			}
 
 			$gateway = new $class();
-			if ( $gateway instanceof EcpayGatewayBase ) {
+			if ( $gateway instanceof EcpayGatewayBase && ( $enabled || $gateway->supports_gateway_refund() ) ) {
 				YSGatewayRegistry::register( $gateway );
 			}
 		}
@@ -1662,6 +1701,19 @@ final class Plugin {
 		}
 
 		return Settings::enabled();
+	}
+
+	/**
+	 * 現在是不是 YS CART 後台「金流設置」那一頁；看頁面與按儲存是同一個網址。
+	 *
+	 * 只看網址不夠：網站開了 ALTERNATE_WP_CRON 時，WordPress 在打開那一頁的同一個請求裡、wp_loaded 當中跑排程（續扣也是），
+	 * 而且沒登入也會跑。所以要等 wp_loaded 過了才算。不能等到 admin_init：YS CART 畫後台選單時就會先登記付款方式。
+	 */
+	public static function is_payment_setup_screen(): bool {
+		return function_exists( 'is_admin' ) && is_admin()
+			&& 'admin.php' === ( $GLOBALS['pagenow'] ?? '' )
+			&& 'ys-ec-payment-setup' === ( $_GET['page'] ?? '' )
+			&& did_action( 'wp_loaded' ) && ! doing_action( 'wp_loaded' );
 	}
 
 	private function is_payment_enabled(): bool {

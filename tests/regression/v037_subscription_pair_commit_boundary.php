@@ -156,13 +156,16 @@ namespace {
 		private ?array $snapshot = null;
 
 		public function prepare( string $sql, mixed ...$args ): string {
-			return "\x00PREP\x00" . json_encode( [ $sql, $args ] );
+			$envelope = "\x00PREP\x00" . json_encode( [ $sql, $args ] );
+			// 核心送出訂閱的 UPDATE 前，會先確認語句開頭寫的就是訂閱表；語句留在前面，參數封套接在後面。
+			return str_starts_with( $sql, 'UPDATE ' ) ? $sql . $envelope : $envelope;
 		}
 
 		/** @return array{0:string,1:list<mixed>} */
 		private function decode( string $sql ): array {
-			if ( str_starts_with( $sql, "\x00PREP\x00" ) ) {
-				$decoded = json_decode( substr( $sql, 6 ), true );
+			$envelope = strpos( $sql, "\x00PREP\x00" );
+			if ( false !== $envelope ) {
+				$decoded = json_decode( substr( $sql, $envelope + 6 ), true );
 				return [ (string) ( $decoded[0] ?? '' ), array_values( (array) ( $decoded[1] ?? [] ) ) ];
 			}
 			return [ $sql, [] ];
