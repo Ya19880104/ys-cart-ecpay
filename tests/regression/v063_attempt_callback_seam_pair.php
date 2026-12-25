@@ -933,10 +933,12 @@ namespace {
 		'CVS' => [ 'ys_ec_ecpay_cvs', 'CVS_CVS', '10100073', '009988776655' ],
 	];
 	$offline_rotations = [];
+	$prior_warnings    = [];
 	foreach ( $offline_cases as $label => [ $offline_gateway, $payment_type, $rtn_code, $pay_no ] ) {
 		[ $offline_order, $offline_detail, $offline_mtn ] = $offline_make( $offline_gateway, $payment_type, $rtn_code, $pay_no );
 		$gate = EcpayAttempt::repay_gate( $offline_order, $offline_detail, 'ys_ec_payuni_credit' );
 		$candidate = is_array( $gate['candidate'] ?? null ) ? $gate['candidate'] : [];
+		$prior_warnings[ $label ] = $gate['warning'] ?? null;
 		$rotated = [] !== $candidate ? $rotate_offline( $offline_detail, $candidate, $offline_gateway ) : null;
 		$offline_rotations[ $label ] = [ $offline_order, $offline_detail, $offline_mtn, $candidate, $rotated ];
 		$check(
@@ -961,9 +963,27 @@ namespace {
 	$check(
 		false === ( $blocked_by_open['recognized'] ?? null )
 			&& false === ( $blocked_by_open['actionable'] ?? null )
-			&& str_contains( (string) ( $blocked_by_open['warning'] ?? '' ), '避免重複繳款' ),
+			&& '' !== (string) ( $blocked_by_open['warning'] ?? '' ),
 		'R20 a non-ECPay successor remains under Core dispatch policy and is not permanently refused by one open receipt'
 	);
+	// 前兩句和 YS CART 3.0.6 逐字相同：還能重新付款時的提醒，以及這次不能重新付款時的說明。
+	// 第三句：只是不能改用這一個付款方式，改選信用卡等其他方式還是可以付（見上面的 R20），不能寫成不能重新付款。
+	$prior_note    = '這張訂單已經有繳費帳號或代碼。如果已經繳了，請不要再付一次；還沒繳的話，選一種方式付就好。';
+	$refused_note  = '這筆訂單先前取得的繳費帳號或代碼，系統還沒有收到繳費或失效的通知，這次不能重新付款。請用已經取得的繳費帳號或代碼繳費，避免重複繳款；需要協助請聯絡本店。';
+	$other_method  = '這張訂單先前取得的繳費帳號或代碼，系統還沒有收到繳費或失效的通知，所以不能改用這個付款方式。已經繳了的話，請不要再付一次；還沒繳的話，請用原本的帳號或代碼繳費，或改選其他付款方式。需要協助請聯絡本店。';
+	$prior_warnings['OPEN receipt'] = $blocked_by_open['warning'] ?? null;
+	$check(
+		[ 'ATM' => $prior_note, 'CVS' => $prior_note, 'OPEN receipt' => $prior_note ] === $prior_warnings,
+		'R20c the reminder next to a repay that is still open is the YS CART sentence'
+	);
+	$core_note = (string) file_get_contents( $core . '/src/Services/Payment/YSPaymentConfirmingState.php' );
+	if ( str_contains( $core_note, 'function repay_prior_instrument_note()' ) ) {
+		$check(
+			str_contains( $core_note, "'" . $prior_note . "'" )
+				&& str_contains( (string) file_get_contents( $core . '/src/Gateways/Payuni/YSPayuniLateSettlement.php' ), "'" . $refused_note . "'" ),
+			'R20d both sentences are word for word the ones in this Core'
+		);
+	}
 	if ( null !== $bankid_core ) {
 		$bank_successor_order = (object) [
 			'id' => 7, 'status' => 'pending', 'gateway_id' => 'ys_ec_payuni_credit',
@@ -1037,7 +1057,8 @@ namespace {
 		$check(
 			true === ( $blocked_target_offline['recognized'] ?? null )
 				&& false === ( $blocked_target_offline['actionable'] ?? null )
-				&& 'ecpay_predecessor_unresolved' === ( $blocked_target_offline['reason'] ?? null ),
+				&& 'ecpay_predecessor_unresolved' === ( $blocked_target_offline['reason'] ?? null )
+				&& $other_method === ( $blocked_target_offline['message'] ?? null ),
 			'R20b OPEN predecessor blocks delayed/unknown target: ' . $target_label
 		);
 	}
@@ -1048,9 +1069,18 @@ namespace {
 	$check(
 		true === ( $blocked_second_offline['recognized'] ?? null )
 			&& false === ( $blocked_second_offline['actionable'] ?? null )
-			&& 'ecpay_predecessor_unresolved' === ( $blocked_second_offline['reason'] ?? null ),
+			&& 'ecpay_predecessor_unresolved' === ( $blocked_second_offline['reason'] ?? null )
+			&& $refused_note === ( $blocked_second_offline['message'] ?? null ),
 		'R20a one open predecessor still blocks archiving a second issued ECPay offline instrument'
 	);
+	// 還沒選付款方式，或改選會當場完成的方式時，走的是另一段判斷，句子也要一樣。
+	foreach ( [ 'not chosen yet' => '', 'a card' => 'ys_ec_payuni_credit' ] as $target_label => $target_gateway ) {
+		$blocked_second_offline = EcpayAttempt::repay_gate( $second_offline, $atm_rotated, $target_gateway );
+		$check(
+			[ false, 'ecpay_predecessor_unresolved', $refused_note ] === [ $blocked_second_offline['actionable'] ?? null, $blocked_second_offline['reason'] ?? null, $blocked_second_offline['message'] ?? null ],
+			'R20a the second issued instrument is refused with the same sentence: ' . $target_label
+		);
+	}
 
 	$db = $seed( $atm_rotated, 'ys_ec_payuni_credit' );
 	$db->columns['status'] = 'pending';

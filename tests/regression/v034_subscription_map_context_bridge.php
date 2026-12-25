@@ -395,6 +395,7 @@ namespace {
 				'https://shop.example.test/subscriptions/41',
 				'ys_ec_ecpay_credit',
 				41,
+				0,
 			] === $args
 			&& [ 'sub_41' ] === EcpayStoreSelector::$principal_scopes
 			&& [ 41, 41 ] === YSSubscriptionFulfillmentOptionsService::$calls

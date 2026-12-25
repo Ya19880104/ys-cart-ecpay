@@ -45,6 +45,7 @@ final class EcpayStoreSelector {
 	 *
 	 * @param string $shipping_id    物流方式 ID。
 	 * @param string $payment_method 顧客**當下選定的付款方式**；決定 IsCollection。
+	 * @param int    $page_order_id  後台沒有帶訂單編號時，按下去的訂單頁網址上的編號；沒有核對過，只給選完回來的視窗用。
 	 *
 	 * @return array{action_url:string,fields:array<string,string>,temp_id:string,collection_mode:string}|false
 	 */
@@ -55,7 +56,8 @@ final class EcpayStoreSelector {
 		string $cart_scope = 'default',
 		string $return_url = '',
 		string $payment_method = '',
-		int $subscription_id = 0
+		int $subscription_id = 0,
+		int $page_order_id = 0
 	) {
 		$descriptor = EcpayShippingCatalog::get( $shipping_id );
 		$subtypes   = self::subtypes();
@@ -129,6 +131,7 @@ final class EcpayStoreSelector {
 			'actor'             => $actor,
 			'context'           => $context,
 			'order_id'          => $order_id,
+			'page_order_id'     => $page_order_id,
 			'cart_scope'        => $cart_scope,
 			'return_url'        => $return_url,
 			'merchant_trade_no' => $merchant_trade_no,
@@ -943,7 +946,7 @@ final class EcpayStoreSelector {
 			wp_die( '門市選擇沒有存成功，這次沒有選到門市。請回到原本的頁面，重新選擇門市。', '綠界門市選擇', [ 'response' => 503 ] );
 		}
 
-		self::render_callback_page( $store_info, $result_code );
+		self::render_callback_page( $store_info, $result_code, (int) ( $map_data['page_order_id'] ?? 0 ) );
 	}
 
 	/**
@@ -1251,9 +1254,72 @@ final class EcpayStoreSelector {
 	}
 
 	/**
+	 * 後台訂單頁更換門市，選完回來的那一頁：把門市和訂單編號交給原本的訂單頁。
+	 *
+	 * 同一個分頁這時可能已經換成別張訂單，那一張不可以收下。YS CART 3.0.7 起訂單頁會核對訂單編號、收下之後回覆，
+	 * 這裡等到回覆才說完成。之前的版本不核對也不回覆，所以先看那一頁現在是不是同一張訂單，不是就不送。
+	 *
 	 * @param array<string,mixed> $store_info
 	 */
-	private static function render_callback_page( array $store_info, string $result_code = '' ): void {
+	private static function render_order_page( array $store_info, int $order_id ): never {
+		$replies   = defined( 'YS_ECOMMERCE_VERSION' ) && version_compare( (string) YS_ECOMMERCE_VERSION, '3.0.7', '>=' );
+		$json_data = wp_json_encode( [ 'order_id' => $order_id ] + $store_info, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG );
+
+		$done        = '門市選擇完成，正在關閉視窗...';
+		$not_changed = '門市沒有改成功，請回訂單頁再選一次。';
+		$no_reply    = '沒有收到訂單頁的回覆。請回訂單頁看目前的取貨門市；還沒有換的話，請再選一次。';
+		?>
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>更換取貨門市</title></head>
+<body>
+<p id="ys-ec-store-result" role="status">處理中…</p>
+<script>
+(function () {
+	var store = <?php echo $json_data; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>;
+	var orderId = <?php echo (int) $order_id; ?>;
+	var replies = <?php echo $replies ? 'true' : 'false'; ?>;
+	var site = <?php echo wp_json_encode( home_url() ); ?>;
+	var line = document.getElementById('ys-ec-store-result');
+	var orderPage = window.opener;
+
+	function say(text) { line.textContent = text; }
+	function sameOrder() {
+		try {
+			return orderId === 0 || Number(new URLSearchParams(orderPage.location.search).get('id')) === orderId;
+		} catch (e) {
+			return false; // 那一頁已經換到別的網站，讀不到網址。
+		}
+	}
+
+	if (!orderPage || orderPage.closed || (!replies && !sameOrder())) {
+		say(<?php echo wp_json_encode( $not_changed ); ?>);
+		return;
+	}
+
+	if (replies) {
+		var waiting = setTimeout(function () { say(<?php echo wp_json_encode( $no_reply ); ?>); }, 3000);
+		window.addEventListener('message', function (e) {
+			if (e.source !== orderPage || e.origin !== window.location.origin || !e.data || e.data.action !== 'ys_ec_store_received') { return; }
+			clearTimeout(waiting);
+			say(<?php echo wp_json_encode( $done ); ?>);
+			setTimeout(function () { window.close(); }, 1500);
+		});
+	}
+	orderPage.postMessage({ action: 'ys_ec_store_selected', provider: 'ecpay', data: store }, site);
+	if (!replies) { setTimeout(function () { window.close(); }, 600); }
+})();
+</script>
+</body>
+</html>
+		<?php
+		exit;
+	}
+
+	/**
+	 * @param array<string,mixed> $store_info
+	 */
+	private static function render_callback_page( array $store_info, string $result_code = '', int $page_order_id = 0 ): void {
 		$checkout_url = esc_url_raw( $store_info['return_url'] ?? self::checkout_url() );
 		$context      = (string) ( $store_info['context'] ?? 'checkout' );
 
@@ -1290,11 +1356,16 @@ final class EcpayStoreSelector {
 			exit;
 		}
 
-		// Legacy checkout/admin contexts retain their established payload transport.
+		if ( 'admin' === $context ) {
+			$order_id = (int) ( $store_info['order_id'] ?? 0 );
+			self::render_order_page( $store_info, $order_id > 0 ? $order_id : $page_order_id );
+		}
+
+		// Legacy checkout contexts retain their established payload transport.
 		$json_data = wp_json_encode( $store_info );
 		$origin    = esc_url( home_url() );
 
-		if ( in_array( $context, [ 'admin', 'frontend_change' ], true ) ) {
+		if ( 'frontend_change' === $context ) {
 			?>
 <!DOCTYPE html>
 <html lang="zh-TW">

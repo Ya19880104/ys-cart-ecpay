@@ -45,7 +45,7 @@ use YangSheep\YSCartEcpay\Support\Settings;
  * （已歸檔、重複付款）記錄與訂單備註已落盤（recorded）也回 1|OK。
  */
 final class EcpgPaymentController {
-	public const NAMESPACE = 'ys-ecommerce/v1';
+	public const REST_NAMESPACE = 'ys-ecommerce/v1';
 
 	private const RETURN_CONTEXT = 'ecpay_ecpg_return';
 	private const RETURN_RATE    = [ 300, 60 ];
@@ -56,22 +56,22 @@ final class EcpgPaymentController {
 	public static function register_checkout_routes(): void {
 		$controller = new self();
 
-		register_rest_route( self::NAMESPACE, '/ecpay/ecpg/pay', [
+		register_rest_route( self::REST_NAMESPACE, '/ecpay/ecpg/pay', [
 			'methods'             => 'GET',
 			'callback'            => [ $controller, 'pay_page' ],
 			'permission_callback' => [ self::class, 'page_permission' ],
 		] );
-		register_rest_route( self::NAMESPACE, '/ecpay/ecpg/token', [
+		register_rest_route( self::REST_NAMESPACE, '/ecpay/ecpg/token', [
 			'methods'             => 'POST',
 			'callback'            => [ $controller, 'token' ],
 			'permission_callback' => [ self::class, 'browser_json_permission' ],
 		] );
-		register_rest_route( self::NAMESPACE, '/ecpay/ecpg/confirm', [
+		register_rest_route( self::REST_NAMESPACE, '/ecpay/ecpg/confirm', [
 			'methods'             => 'POST',
 			'callback'            => [ $controller, 'confirm' ],
 			'permission_callback' => [ self::class, 'browser_json_permission' ],
 		] );
-		register_rest_route( self::NAMESPACE, '/ecpay/ecpg/charge-saved', [
+		register_rest_route( self::REST_NAMESPACE, '/ecpay/ecpg/charge-saved', [
 			'methods'             => 'POST',
 			'callback'            => [ $controller, 'charge_saved' ],
 			'permission_callback' => [ self::class, 'browser_json_permission' ],
@@ -82,12 +82,12 @@ final class EcpgPaymentController {
 	public static function register_callback_routes(): void {
 		$controller = new self();
 
-		register_rest_route( self::NAMESPACE, '/ecpay/ecpg/return', [
+		register_rest_route( self::REST_NAMESPACE, '/ecpay/ecpg/return', [
 			'methods'             => 'POST',
 			'callback'            => [ $controller, 'return_notify' ],
 			'permission_callback' => [ self::class, 'return_permission' ],
 		] );
-		register_rest_route( self::NAMESPACE, '/ecpay/ecpg/result', [
+		register_rest_route( self::REST_NAMESPACE, '/ecpay/ecpg/result', [
 			'methods'             => 'POST',
 			'callback'            => [ $controller, 'order_result' ],
 			'permission_callback' => [ self::class, 'result_permission' ],
@@ -219,9 +219,9 @@ final class EcpgPaymentController {
 				'afp'         => $fingerprint,
 				'env'         => ! empty( $creds['test_mode'] ) ? 'Stage' : 'Prod',
 				'flow'        => $flow,
-				'tokenUrl'    => rest_url( self::NAMESPACE . '/ecpay/ecpg/token' ),
-				'confirmUrl'  => rest_url( self::NAMESPACE . '/ecpay/ecpg/confirm' ),
-				'savedUrl'    => rest_url( self::NAMESPACE . '/ecpay/ecpg/charge-saved' ),
+				'tokenUrl'    => rest_url( self::REST_NAMESPACE . '/ecpay/ecpg/token' ),
+				'confirmUrl'  => rest_url( self::REST_NAMESPACE . '/ecpay/ecpg/confirm' ),
+				'savedUrl'    => rest_url( self::REST_NAMESPACE . '/ecpay/ecpg/charge-saved' ),
 				'hasSaved'    => [] !== $saved,
 				'nonce'       => function_exists( 'is_user_logged_in' ) && is_user_logged_in() && function_exists( 'wp_create_nonce' ) ? wp_create_nonce( 'wp_rest' ) : '',
 				'i18n'        => [

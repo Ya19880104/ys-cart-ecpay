@@ -121,6 +121,14 @@ namespace YangSheep\YSCartEcpay\Support {
 		}
 	}
 
+	/** 核心的付款明細服務不在這支的範圍，直接讀這張訂單。 */
+	final class OrderPaymentDetail {
+		public static function read( int $order_id ): ?array {
+			$order = \YangSheep\Ecommerce\Models\YSOrder::find( $order_id );
+			return null === $order ? null : json_decode( $order->payment_detail, true );
+		}
+	}
+
 	final class ProviderMaintenanceLock {
 		public static function reader_lease(): object {
 			return (object) [ 'token' => 'fixture-lease' ];
@@ -143,6 +151,7 @@ namespace {
 	require_once $root . '/src/Support/Utf8Text.php';
 	require_once $root . '/src/Support/CheckMacValue.php';
 	require_once $root . '/src/Support/InboundVerification.php';
+	require_once $root . '/src/Payment/EcpayPaymentAttempt.php';
 	require_once $root . '/src/Payment/EcpayPaymentClient.php';
 	require_once $root . '/src/Ecpg/EcpgOrderContext.php';
 	require_once $root . '/src/Api/EcpayPaymentController.php';

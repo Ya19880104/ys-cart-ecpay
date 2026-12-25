@@ -1082,12 +1082,24 @@ final class Plugin {
 			return YSRestResponder::error( 'shipping_method_not_allowed', '購物車裡的商品不能用這個物流方式，或沒有讀到購物車，選店頁沒有開啟。請重新整理頁面，或改選其他物流方式。' );
 		}
 
-		$result = EcpayStoreSelector::build_map_form_data( $shipping_id, $context, $order_id, $cart_scope, $return_url, $payment_method, $subscription_id );
+		$page_order_id = 'admin' === $context && 0 === $order_id ? self::order_page_order_id( $request ) : 0;
+
+		$result = EcpayStoreSelector::build_map_form_data( $shipping_id, $context, $order_id, $cart_scope, $return_url, $payment_method, $subscription_id, $page_order_id );
 		if ( $result ) {
 			return YSRestResponder::success( 'map_url_ready', '', $result );
 		}
 
 		return YSRestResponder::error( 'map_url_failed', '這次沒有產生綠界選店的資料，選店頁沒有開啟。請重新整理頁面後再選擇門市，或改選其他物流方式。' );
+	}
+
+	/**
+	 * 後台沒有帶訂單編號時，從按下去的那一頁的網址取。取不到時是 0。
+	 *
+	 * 這個編號只跟著門市交回訂單頁，讓它核對還是不是同一張訂單；不拿來讀寫訂單，也不寫進選店憑證。
+	 */
+	private static function order_page_order_id( \WP_REST_Request $request ): int {
+		parse_str( (string) wp_parse_url( (string) $request->get_header( 'referer' ), PHP_URL_QUERY ), $page );
+		return 'ys-ec-orders' === ( $page['page'] ?? '' ) && is_string( $page['id'] ?? null ) ? absint( $page['id'] ) : 0;
 	}
 
 	/** 後台替訂單重選門市：核對管理員權限、訂單與訂單的物流方式。回 null＝可以開地圖。 */

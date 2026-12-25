@@ -20,11 +20,13 @@ final class EcpgPaymentReconciler implements YSPaymentReconcilerInterface {
 
 	public function get_observation(): array { return $this->observation; }
 
+	/**
+	 * 只看訂單目前的付款方式：改用別家付款以後，付款明細裡可能還留著先前綠界付款的編號。
+	 * 兩個付款方式欄位都空的舊訂單才看付款明細。
+	 */
 	public function supports( object $order ): bool {
-		$detail = $this->payment_detail( $order );
-		$gateway_id = (string) ( $order->gateway_id ?? $order->payment_method ?? '' );
-		return EcpgOrderContext::GATEWAY_ID === $gateway_id
-			|| EcpgOrderContext::GATEWAY_ID === (string) ( $detail['payment_method'] ?? '' );
+		$gateway_id = trim( (string) ( $order->gateway_id ?? '' ) ) ?: trim( (string) ( $order->payment_method ?? '' ) );
+		return EcpgOrderContext::GATEWAY_ID === ( '' !== $gateway_id ? $gateway_id : (string) ( $this->payment_detail( $order )['payment_method'] ?? '' ) );
 	}
 
 	public function reconcile( object $order ): YSPaymentReconcileResult {

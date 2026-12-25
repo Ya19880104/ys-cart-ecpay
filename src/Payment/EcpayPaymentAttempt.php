@@ -70,6 +70,13 @@ final class EcpayPaymentAttempt {
 		'ys_ec_shopline_bnpl'            => true,
 	];
 
+	/** 先前的繳費帳號或代碼還在、這次仍可重新付款時的提醒。和 YS CART 的句子相同。 */
+	private const PRIOR_INSTRUMENT_NOTE = '這張訂單已經有繳費帳號或代碼。如果已經繳了，請不要再付一次；還沒繳的話，選一種方式付就好。';
+	/** 先前的繳費帳號或代碼還在、這次不能重新付款時的說明。和 YS CART 的句子相同。 */
+	private const PRIOR_INSTRUMENT_REFUSED = '這筆訂單先前取得的繳費帳號或代碼，系統還沒有收到繳費或失效的通知，這次不能重新付款。請用已經取得的繳費帳號或代碼繳費，避免重複繳款；需要協助請聯絡本店。';
+	/** 只是不能改用這一個付款方式（會再給一組帳號或代碼，或認不得）；改選信用卡等其他方式照樣可以付。 */
+	private const PRIOR_INSTRUMENT_OTHER_METHOD = '這張訂單先前取得的繳費帳號或代碼，系統還沒有收到繳費或失效的通知，所以不能改用這個付款方式。已經繳了的話，請不要再付一次；還沒繳的話，請用原本的帳號或代碼繳費，或改選其他付款方式。需要協助請聯絡本店。';
+
 	/** Safe reconciliation facts which move to Core's bounded attempt history. */
 	private const HISTORY_KEYS = [
 		'mer_trade_no',
@@ -164,10 +171,14 @@ final class EcpayPaymentAttempt {
 			$has_open = $has_open || self::LATE_STATE_OPEN === $entry['state'];
 		}
 		if ( $has_open ) {
-			$base['warning'] = '先前取得的繳費帳號或代碼可能仍可使用，請擇一付款，避免重複繳款。';
+			$base['warning'] = self::PRIOR_INSTRUMENT_NOTE;
 		}
 		$gateway = is_string( $order->gateway_id ?? null ) ? (string) $order->gateway_id : '';
 		$method  = is_string( $order->payment_method ?? null ) ? (string) $order->payment_method : '';
+		// 目前這一筆自己就是已經取號的綠界 ATM／超商付款：下面會整張擋下，改選哪一種都不能付。
+		$issued_offline = isset( self::OFFLINE_GATEWAYS[ $gateway ] )
+			&& hash_equals( $gateway, $method )
+			&& 'offline_payment' === (string) ( $order->status ?? '' );
 		$successor_delayed = '' === $successor_gateway_id
 			? false
 			: self::successor_may_issue_delayed_instrument( $successor_gateway_id );
@@ -175,12 +186,10 @@ final class EcpayPaymentAttempt {
 			return array_replace( $base, [
 				'recognized' => true,
 				'reason'     => 'ecpay_predecessor_unresolved',
-				'message'    => '先前取得的繳費帳號或代碼可能仍可使用，請擇一付款，避免重複繳款。',
+				'message'    => $issued_offline ? self::PRIOR_INSTRUMENT_REFUSED : self::PRIOR_INSTRUMENT_OTHER_METHOD,
 			] );
 		}
-		if ( ! isset( self::OFFLINE_GATEWAYS[ $gateway ] )
-			|| ! hash_equals( $gateway, $method )
-			|| 'offline_payment' !== (string) ( $order->status ?? '' ) ) {
+		if ( ! $issued_offline ) {
 			return $base;
 		}
 		$base['recognized'] = true;
@@ -192,7 +201,7 @@ final class EcpayPaymentAttempt {
 		if ( $has_open ) {
 			return array_replace( $base, [
 				'reason'  => 'ecpay_predecessor_unresolved',
-				'message' => '先前取得的繳費帳號或代碼可能仍可使用，請擇一付款，避免重複繳款。',
+				'message' => self::PRIOR_INSTRUMENT_REFUSED,
 			] );
 		}
 		if ( count( $ledger['entries'] ) >= self::LATE_MAX_ENTRIES ) {
@@ -263,7 +272,7 @@ final class EcpayPaymentAttempt {
 			'actionable' => true,
 			'reason'     => '',
 			'message'    => '',
-			'warning'    => '先前取得的繳費帳號或代碼可能仍可使用，請擇一付款，避免重複繳款。',
+			'warning'    => self::PRIOR_INSTRUMENT_NOTE,
 			'candidate'  => [
 				'entry_key'                  => $entry_key,
 				'order_id'                   => $order_id,
@@ -1064,6 +1073,30 @@ final class EcpayPaymentAttempt {
 			}
 		}
 		return false;
+	}
+
+	/**
+	 * 瀏覽器從綠界回來時，確認是不是訂單目前這次付款的返回。只讀。
+	 *
+	 * @param array<string,mixed> $detail
+	 */
+	public static function current_return_matches(
+		object $order,
+		array $detail,
+		string $merchant_trade_no,
+		int $received_amount,
+		string $merchant_id,
+		string $environment
+	): bool {
+		$amount_matches = array_key_exists( 'ecpay_charged_amount', $detail )
+			? self::required_positive_amount( $detail, 'ecpay_charged_amount', $received_amount )
+			: self::legacy_order_amount( $order ) === $received_amount;
+		return $received_amount > 0
+			&& $amount_matches
+			&& self::root_aliases_match( $detail, $merchant_trade_no )
+			&& self::optional_exact( $detail, 'payment_provider', 'ecpay' )
+			&& self::optional_exact( $detail, 'ecpay_merchant_id', $merchant_id )
+			&& self::optional_exact( $detail, 'ecpay_environment', $environment );
 	}
 
 	/**

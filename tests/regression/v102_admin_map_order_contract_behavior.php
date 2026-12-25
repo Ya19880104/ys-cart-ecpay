@@ -5,7 +5,8 @@ declare(strict_types=1);
  * 開門市地圖時能不能帶訂單編號。
  *
  * 後台替訂單重選門市可以帶，而且要核對管理員權限、訂單存在、訂單的物流方式；其他情境帶了一律拒收。
- * 後台沒有帶的時候維持原本的做法（看操作者自己的購物車）。
+ * 後台沒有帶的時候維持原本的做法（看操作者自己的購物車）；從按下去的訂單頁網址取得的編號只給選完回來的視窗核對，
+ * 不讀訂單，也不當成帶了訂單編號。
  *
  * 真的：Plugin::ecpay_map_url()、EcpayStoreSelector::build_map_form_data()、CartScope、型錄，以及核心的
  * YSShippingRegistry::is_method_allowed_for_cart()。其餘是有限替身，不連線、不開資料庫。
@@ -129,7 +130,8 @@ namespace {
 	function __( string $text, string $domain = '' ): string { return $text; }
 
 	class WP_REST_Request {
-		public function __construct( private array $params = [] ) {}
+		public function __construct( private array $params = [], private string $referer = '' ) {}
+		public function get_header( string $key ): ?string { return 'referer' === $key ? $this->referer : null; }
 		public function get_param( string $key ): mixed { return $this->params[ $key ] ?? null; }
 		public function get_json_params(): array { return $this->params; }
 	}
@@ -167,11 +169,12 @@ namespace {
 	const V102_METHOD = 'ys_ec_ecpay_ship_unimart_c2c';
 
 	/** 送一次開地圖，回狀態、代碼、訊息、讀訂單次數與存下來的選店紀錄。 */
-	$open = static function ( array $params ): array {
+	$open = static function ( array $params, string $referer = '' ): array {
 		$GLOBALS['v102_transients'] = [];
 		YSOrder::$reads             = 0;
 		$response = ( new Plugin() )->ecpay_map_url( new WP_REST_Request(
-			$params + [ 'shipping_id' => V102_METHOD, 'payment_method' => 'ys_ec_cod' ]
+			$params + [ 'shipping_id' => V102_METHOD, 'payment_method' => 'ys_ec_cod' ],
+			$referer
 		) );
 		$sessions = array_values( array_filter(
 			$GLOBALS['v102_transients'],
@@ -208,6 +211,23 @@ namespace {
 	YSCartHandler::$items = [ [ 'product_id' => 501 ] ];
 	$got = $open( [ 'context' => 'admin' ] );
 	$check( 'the admin page without an order number still follows the cart rule as before', $refused( $got, 400, 'shipping_method_not_allowed' ), $got );
+
+	$order_page = 'https://fixture.invalid/wp-admin/admin.php?page=ys-ec-orders&action=view&id=42';
+	$known      = static fn( array $got ): array => [ $got['sessions'][0]['order_id'] ?? null, $got['sessions'][0]['page_order_id'] ?? null, $got['reads'] ];
+	$reset();
+	$got = $open( [ 'context' => 'admin' ], $order_page );
+	$check( 'without an order number the order page it was opened from is kept only for the returning window; no order is read', [ 0, 42, 0 ] === $known( $got ), $got );
+	$reset();
+	$got = $open( [ 'context' => 'admin', 'order_id' => 42 ], str_replace( 'id=42', 'id=43', $order_page ) );
+	$check( 'an order number in the request is the one that counts', [ 42, 0, 1 ] === $known( $got ), $got );
+	foreach ( [ 'another admin page' => str_replace( 'ys-ec-orders', 'ys-ec-products', $order_page ), 'the list of orders' => str_replace( '&action=view&id=42', '', $order_page ), 'an array' => str_replace( 'id=42', 'id[]=42', $order_page ), 'not a number' => str_replace( 'id=42', 'id=abc', $order_page ) ] as $label => $referer ) {
+		$reset();
+		$got = $open( [ 'context' => 'admin' ], $referer );
+		$check( "opened from {$label}: the order is not known", [ 0, 0, 0 ] === $known( $got ), $got );
+	}
+	$reset();
+	$got = $open( [ 'context' => 'checkout' ], $order_page );
+	$check( 'a map opened from checkout keeps no order number', 200 === $got['status'] && [ 0, 0, 0 ] === $known( $got ), $got );
 
 	foreach ( [ 'checkout' => [ 'context' => 'checkout' ], 'frontend_change' => [ 'context' => 'frontend_change' ], 'no context' => [] ] as $label => $params ) {
 		$reset();

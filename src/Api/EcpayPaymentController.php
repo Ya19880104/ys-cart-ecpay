@@ -512,7 +512,7 @@ final class EcpayPaymentController {
 		}
 		$order = $verified ? $this->find_order_by_merchant_trade_no( (string) ( $params['MerchantTradeNo'] ?? '' ), false ) : null;
 
-		if ( $order ) {
+		if ( $order && self::returned_from_current_payment( $order, $params, $verified_identity ) ) {
 			// The signed browser callback is the point at which this session earns
 			// access to the order thank-you view (including guest checkout).
 			YSOrder::issue_tks_token( (int) $order->id );
@@ -524,6 +524,25 @@ final class EcpayPaymentController {
 
 		wp_safe_redirect( $url );
 		exit;
+	}
+
+	/**
+	 * 這次返回是不是訂單目前這次付款的。
+	 * 入帳走付款通知，不看這裡。
+	 *
+	 * @param array<string,string>                         $params
+	 * @param array{merchant_id:string,environment:string} $verified_identity
+	 */
+	private static function returned_from_current_payment( object $order, array $params, array $verified_identity ): bool {
+		$detail = OrderPaymentDetail::read( (int) $order->id );
+		return null !== $detail && EcpayPaymentAttempt::current_return_matches(
+			$order,
+			$detail,
+			(string) ( $params['MerchantTradeNo'] ?? '' ),
+			EcpayAmount::from_wire( $params['TradeAmt'] ?? null ) ?? 0,
+			$verified_identity['merchant_id'],
+			$verified_identity['environment']
+		);
 	}
 
 	/**

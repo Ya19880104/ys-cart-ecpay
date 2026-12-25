@@ -5,7 +5,7 @@
  * 期望（全部手寫）：
  *   A 先前那次的編號：回到同一張訂單的感謝頁；不發新的瀏覽憑證（能不能看訂單照核心原本的訪客憑證與登入規則）。
  *     信用卡、ATM、超商代碼、條碼、訂單後來改用別家金流都一樣。
- *   B 目前這次的編號：照舊發瀏覽憑證並回到感謝頁。
+ *   B 目前這次的編號：檢查通過就照舊發瀏覽憑證並回到感謝頁；沒有通過就到訂單查詢頁，不發瀏覽憑證，不帶任何訂單資料。
  *   C 先前那次的金額、商店代號或環境和建單時不同、付款明細讀不到、編號查不到訂單、驗章不過、沒帶資料：
  *     到訂單查詢頁，不發瀏覽憑證，不帶任何訂單資料；不送去結帳頁（購物車是空的）。
  *   D 驗章失敗次數太多：照舊顯示文字頁。
@@ -46,8 +46,9 @@ namespace YangSheep\Ecommerce\Services\Setup {
 
 namespace YangSheep\YSCartEcpay\Support {
 	final class Settings {
+		public static bool $test_mode = true;
 		public static function payment_credentials(): array {
-			return [ 'merchant_id' => 'SHOP', 'hash_key' => 'fixture-key', 'hash_iv' => 'fixture-iv', 'test_mode' => true ];
+			return [ 'merchant_id' => 'SHOP', 'hash_key' => 'fixture-key', 'hash_iv' => 'fixture-iv', 'test_mode' => self::$test_mode ];
 		}
 	}
 	final class ProviderMaintenanceLock {
@@ -79,6 +80,7 @@ namespace {
 	use YangSheep\YSCartEcpay\Support\CheckMacValue;
 	use YangSheep\YSCartEcpay\Support\InboundVerification;
 	use YangSheep\YSCartEcpay\Support\OrderPaymentDetail;
+	use YangSheep\YSCartEcpay\Support\Settings;
 
 	define( 'ABSPATH', __DIR__ . '/' );
 	define( 'YS_ECOMMERCE_TABLE_PREFIX', 'ys_ec_' );
@@ -228,6 +230,49 @@ namespace {
 	$seed();
 	$got = $back( $now );
 	$check( [ $thanks, 302, [ 7 ] ] === $got, 'B the current payment still issues the viewing token and returns to the order', $got );
+	/** 目前這次付款，付款明細記的是 $stored。 */
+	$current = static function ( array $stored = [] ) use ( $seed, $ecpay, $now ): void {
+		$seed( 'ys_ec_ecpay_credit', [], [ 'ecpay', 'ys_ec_ecpay_credit', $now, $ecpay( $now, $stored ) ] );
+	};
+	Settings::$test_mode = false;
+	$current( [ 'ecpay_environment' => 'live' ] );
+	$got = $back( $now );
+	$check( [ $thanks, 302, [ 7 ] ] === $got, 'B case 1, the current payment: the viewing token is issued and the customer returns to the order', $got );
+	$current( [ 'ecpay_environment' => 'stage' ] );
+	$got = $back( $now );
+	$check( [ $lookup, 302, [] ] === $got, 'B case 2, the current payment: the order lookup page, no viewing token', $got );
+	Settings::$test_mode = true;
+	foreach ( [
+		'case 3' => [ [ 'ecpay_environment' => 'live' ], [] ],
+		'case 4' => [ [ 'ecpay_merchant_id' => 'OTHER' ], [] ],
+		'case 5' => [ [], [ 'TradeAmt' => '418' ] ],
+		'case 6' => [ [], [ 'TradeAmt' => null ] ],
+		'case 7' => [ [ 'payment_provider' => 'payuni' ], [] ],
+	] as $label => [ $stored, $patch ] ) {
+		$current( $stored );
+		$got = $back( $now, $patch );
+		$check( [ $lookup, 302, [] ] === $got, "B {$label}, the current payment: the order lookup page, no viewing token", $got );
+	}
+	$current();
+	OrderPaymentDetail::$readable = false;
+	$got = $back( $now );
+	$check( [ $lookup, 302, [] ] === $got, 'B case 8, the current payment: the order lookup page, no viewing token', $got );
+	/** 另一種付款明細的訂單。 */
+	$old = static function ( string $total = '419.00' ) use ( $current, $now ): void {
+		$current();
+		$detail = json_decode( YSOrder::$rows[7]['payment_detail'], true );
+		foreach ( [ 'ecpay_merchant_trade_no', 'ecpay_charged_amount', 'ecpay_environment', 'ecpay_merchant_id', 'payment_provider' ] as $key ) { unset( $detail[ $key ] ); }
+		YSOrder::$rows[7] = [ 'total' => $total, 'payment_detail' => json_encode( $detail ) ] + YSOrder::$rows[7];
+	};
+	$old();
+	$got = $back( $now );
+	$check( [ $thanks, 302, [ 7 ] ] === $got, 'B case 9, the current payment: the viewing token is issued and the customer returns to the order', $got );
+	$old();
+	$got = $back( $now, [ 'TradeAmt' => '418' ] );
+	$check( [ $lookup, 302, [] ] === $got, 'B case 10, the current payment: the order lookup page', $got );
+	$old( '0.00' );
+	$got = $back( $now, [ 'TradeAmt' => null ] );
+	$check( [ $lookup, 302, [] ] === $got, 'B case 11, the current payment: the order lookup page', $got );
 
 	foreach ( [
 		'the amount differs'                       => [ [], [ 'TradeAmt' => '418' ] ],

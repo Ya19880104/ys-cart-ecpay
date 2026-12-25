@@ -322,6 +322,20 @@ namespace {
 		Shop::$settings[ CHECKOUT ] = (string) json_encode( $on ? [ ...$list, $id ] : $list );
 		return true;
 	};
+	/** 「金流設置」什麼都不動就儲存：沒有改動的列，方式開關不變；沒存過清單時，頁上每一列與方式開關裡的都寫進清單。 */
+	$resave = static function () use ( $rows, $state ): void {
+		$page = $rows();
+		Shop::$settings[ CHECKOUT ] ??= (string) json_encode( array_values( array_unique( [ ...array_keys( $page ), ...array_keys( $state() ) ] ) ) );
+	};
+	/** 「金流設置」那一列的開關畫成開還是關；3.0.6 起看方式開關，更早的版本只看清單與來源。 */
+	$drawn = static function ( string $id ) use ( $rows, $state ): ?bool {
+		$row = $rows()[ $id ] ?? null;
+		if ( null === $row ) {
+			return null;
+		}
+		$on = ! method_exists( YSPaymentSetupAdmin::class, 'method_on' ) || ( new ReflectionMethod( YSPaymentSetupAdmin::class, 'method_on' ) )->invoke( null, $state(), $id );
+		return $row[1] && $on && ( isset( Shop::$settings[ CHECKOUT ] ) || $row[0] );
+	};
 	/** 外掛在那一頁印的通知。 */
 	$notice = static function ( array $query ) use ( $request ): string {
 		$request( is_string( $query['page'] ?? null ) ? $query['page'] : 'x' );
@@ -442,17 +456,20 @@ namespace {
 	$front();
 	$check( 'auto' === Gateways::refund_capability( CREDIT ), 'C4 信用卡關掉之後，先前的訂單照樣能線上退款' );
 	$setup( HOSTED, false );
-	foreach ( [
-		'前台與排程'                   => [ '' ],
-		'訂單頁'                       => [ 'ys-ec-orders' ],
-		'後台背景請求帶了那一頁的名稱' => [ SETUP, 'admin-ajax.php' ],
-		// 網站開了 ALTERNATE_WP_CRON 時，WordPress 在打開那一頁的同一個請求裡、wp_loaded 當中跑排程（續扣也是）；更早的步驟也一樣拿不到。
-		'開著那一頁、排程在同一個請求裡跑' => [ SETUP, 'admin.php', 'during' ],
-		'開著那一頁、WordPress 還沒載入完' => [ SETUP, 'admin.php', 'before' ],
-	] as $label => $where ) {
-		$request( ...$where );
-		$check( null === Gateways::get( HOSTED ) && false === Gateways::get( CREDIT )?->is_enabled(), "C5 站內付關掉後不能再自動續扣：{$label}拿不到，信用卡也不算啟用" );
-	}
+	$no_renewal = static function ( string $name ) use ( $request, $check ): void {
+		foreach ( [
+			'前台與排程'                   => [ '' ],
+			'訂單頁'                       => [ 'ys-ec-orders' ],
+			'後台背景請求帶了那一頁的名稱' => [ SETUP, 'admin-ajax.php' ],
+			// 網站開了 ALTERNATE_WP_CRON 時，WordPress 在打開那一頁的同一個請求裡、wp_loaded 當中跑排程（續扣也是）；更早的步驟也一樣拿不到。
+			'開著那一頁、排程在同一個請求裡跑' => [ SETUP, 'admin.php', 'during' ],
+			'開著那一頁、WordPress 還沒載入完' => [ SETUP, 'admin.php', 'before' ],
+		] as $label => $where ) {
+			$request( ...$where );
+			$check( null === Gateways::get( HOSTED ) && false === Gateways::get( CREDIT )?->is_enabled(), "{$name} 站內付關掉後不能再自動續扣：{$label}拿不到，信用卡也不算啟用" );
+		}
+	};
+	$no_renewal( 'C5' );
 
 	// ── 關掉之後又到綠界設定頁儲存 ──
 	$start( $usual_on );
@@ -481,11 +498,46 @@ namespace {
 		$save( 'payment', [ 'ys_ec_ecpay_' . $alias[ $id ] . '_enabled' => '1' ] );
 		$check( $same_set( $usual_on, $front()[0] ) && $untouched(), "E3 {$id} 改在綠界設定頁勾回來", $front() );
 	}
-	$start( $usual_on, false );
-	$save( 'payment', [ 'ys_ec_ecpay_atm_enabled' => null, 'ys_ec_ecpay_credit_enabled' => null ] );
-	$page = $rows();
-	$check( [ HOSTED ] === $front()[0] && ! isset( $page[ ATM ] ) && [ false, LOCKED ] === [ $page[ CREDIT ][0], $page[ CREDIT ][2] ] && ! isset( Shop::$settings[ CHECKOUT ] ),
-		'E4 沒存過「金流設置」的商店在綠界設定頁取消勾選：照舊（那一頁沒有清單可看，關掉的方式不能顯示成開）', $page );
+	// 沒存過「金流設置」的商店：3.0.6 起那一頁照方式開關畫，關掉的方式留在那一頁也不會畫成開；更早的版本會，所以連那一列一起收起來。
+	if ( version_compare( YS_ECOMMERCE_VERSION, '3.0.6', '<' ) ) {
+		$start( $usual_on, false );
+		$save( 'payment', [ 'ys_ec_ecpay_atm_enabled' => null, 'ys_ec_ecpay_credit_enabled' => null ] );
+		$page = $rows();
+		$check( [ HOSTED ] === $front()[0] && ! isset( $page[ ATM ] ) && [ false, LOCKED ] === [ $page[ CREDIT ][0], $page[ CREDIT ][2] ] && ! isset( Shop::$settings[ CHECKOUT ] )
+			&& [ '0', '0', '1' ] === array_map( static fn ( string $id ): string => Shop::$settings[ $flags[ $alias[ $id ] ] ], [ CREDIT, ATM, HOSTED ] ),
+			'E4 沒存過「金流設置」、' . YS_ECOMMERCE_VERSION . ' 的商店在綠界設定頁取消勾選：照舊，那一列收起來，到綠界設定頁勾回來', $page );
+	} else {
+		foreach ( $usual_on as $id ) {
+			$start( $usual_on, false );
+			$save( 'payment' );
+			$ship   = $shipping();
+			$others = array_diff_key( $rows(), [ $id => true ] );
+			$save( 'payment', [ 'ys_ec_ecpay_' . $alias[ $id ] . '_enabled' => null ] );
+			$page = $rows();
+			$check( [ true, true, USUAL ] === [ $page[ $id ][0] ?? null, $page[ $id ][1] ?? null, CREDIT === $id ? $page[ $id ][2] : USUAL ] && false === $drawn( $id ) && $others === array_diff_key( $page, [ $id => true ] )
+				&& [ true, true ] === array_map( $drawn, $without( $usual_on, $id ) ), "E4 沒存過「金流設置」，{$id} 在綠界設定頁取消勾選：「金流設置」那一列還在、按得動、畫成關，其他列不變", $page );
+			$check( $without( $usual_on, $id ) === $front()[0] && ( CREDIT === $id || ! in_array( $id, $front()[1], true ) ) && $without( $usual_on, $id ) === $ticked()
+				&& ! isset( Shop::$settings[ CHECKOUT ] ) && $ship === $shipping() && $untouched(), "E5 {$id}：結帳與重新付款沒有它，綠界設定頁沒有勾；結帳清單照舊沒有寫出來，物流與別家不變", [ $front(), $ticked(), Shop::$settings[ CHECKOUT ] ?? null, $ship, $shipping(), $state()['bank_transfer'] ?? null ] );
+			$save( 'payment', [ Settings::CREDIT_INSTALLMENT_PERIODS => '12' ] );
+			$check( $without( $usual_on, $id ) === $front()[0] && true === ( $rows()[ $id ][0] ?? null ) && '12' === Shop::$settings[ Settings::CREDIT_INSTALLMENT_PERIODS ], "E6 {$id}：這時在綠界設定頁只改分期期數，關掉的維持關、那一列照樣按得動", $front() );
+			$resave();
+			$check( $without( $usual_on, $id ) === $front()[0] && $without( $usual_on, $id ) === $ticked() && false === $drawn( $id ), "E7 {$id}：在「金流設置」什麼都不動就儲存，不會自己打開", [ $front(), $ticked() ] );
+			$check( $setup( $id, true ) && $same_set( $usual_on, $front()[0] ) && $usual_on === $ticked() && true === $drawn( $id ), "E8 {$id}：再從「金流設置」打開，結帳列得出，綠界設定頁也變成已勾", [ $front(), $ticked() ] );
+			$start( $usual_on, false );
+			$save( 'payment', [ 'ys_ec_ecpay_' . $alias[ $id ] . '_enabled' => null ] );
+			$check( $setup( $id, true ) && $same_set( $usual_on, $front()[0] ) && $usual_on === $ticked(), "E9 {$id}：第一次用「金流設置」就直接打開它，結帳列得出", $front() );
+		}
+		$start( $usual_on, false );
+		$save( 'payment', [ 'ys_ec_ecpay_ecpg_credit_enabled' => null, 'ys_ec_ecpay_credit_enabled' => null ] );
+		$no_renewal( 'E10' );
+		$start( $usual_on, false );
+		$save( 'payment', array_fill_keys( array_map( static fn ( string $id ): string => 'ys_ec_ecpay_' . $alias[ $id ] . '_enabled', $usual_on ), null ) );
+		$save( 'payment' );
+		$check( [] === $front()[0] && [] === $ticked() && [ true, true, true ] === array_column( array_intersect_key( $rows(), array_flip( $usual_on ) ), 0 ), 'E11 全部取消勾選後又按一次儲存：不會自己打開，每一列都按得動', [ $front(), $rows() ] );
+		$start( [ CREDIT, ATM ], false );
+		$save( 'payment', [ 'ys_ec_ecpay_atm_enabled' => null ] );
+		$check( [ CREDIT, ATM ] === array_keys( $rows() ), 'E12 從來沒開過的方式（站內付）不多出一列', $rows() );
+	}
 
 	// ── 更新前後結帳要一樣 ──
 	$start( [ ATM ] );

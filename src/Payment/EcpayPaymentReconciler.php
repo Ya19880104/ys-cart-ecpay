@@ -17,17 +17,21 @@ final class EcpayPaymentReconciler implements YSPaymentReconcilerInterface {
 	/** Latest query facts; unsupported/error never retains an older unpaid answer. */
 	public function get_observation(): array { return $this->observation; }
 
+	/**
+	 * 只看訂單目前的付款方式：改用別家付款以後，付款明細裡可能還留著先前綠界付款的編號。
+	 * 兩個付款方式欄位都空的舊訂單才看付款明細。
+	 */
 	public function supports( object $order ): bool {
-		$detail = $this->payment_detail( $order );
-		$gateway_id = (string) ( $order->gateway_id ?? $order->payment_method ?? '' );
+		$detail     = $this->payment_detail( $order );
+		$gateway_id = trim( (string) ( $order->gateway_id ?? '' ) ) ?: trim( (string) ( $order->payment_method ?? '' ) );
 		if ( self::ECPG_GATEWAY_ID === $gateway_id
-			|| self::ECPG_GATEWAY_ID === (string) ( $detail['payment_method'] ?? '' ) ) {
+			|| ( '' === $gateway_id && self::ECPG_GATEWAY_ID === (string) ( $detail['payment_method'] ?? '' ) ) ) {
 			return false;
 		}
 
-		return 'ecpay' === (string) ( $detail['payment_provider'] ?? '' )
-			|| '' !== (string) ( $detail['ecpay_merchant_trade_no'] ?? '' )
-			|| str_starts_with( $gateway_id, 'ys_ec_ecpay_' );
+		return '' !== $gateway_id
+			? str_starts_with( $gateway_id, 'ys_ec_ecpay_' )
+			: 'ecpay' === (string) ( $detail['payment_provider'] ?? '' ) || '' !== (string) ( $detail['ecpay_merchant_trade_no'] ?? '' );
 	}
 
 	public function reconcile( object $order ): YSPaymentReconcileResult {

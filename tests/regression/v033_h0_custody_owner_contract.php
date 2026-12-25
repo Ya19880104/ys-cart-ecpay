@@ -683,13 +683,13 @@ if ( is_array( $manifest ) ) {
     }
     $hub_identity = ys_h0_bundled_hub_identity( $manifest, $repo, $alias, $source );
     ys_h0_check( $hub_identity['ok'], 'H0-383 bundled Hub version and raw file manifest match frozen inputs', json_encode( $hub_identity, JSON_UNESCAPED_SLASHES ) );
-    // H0-384：版本分工維持2.0.7；新增兩格，不拿舊index結果冒充這兩格已跑。
+    // H0-384：內附版本釘 2.0.12（22 檔：本 repo 忽略內附夾的 composer.json）；換版時這裡和 path-owner-manifest.json 一起改。
     $hub_pin = $manifest['frozen_inputs']['bundled_hub_client'] ?? array();
-    $full_client_pinned = $hub_identity['ok'] && '2.0.7' === ( $hub_identity['version'] ?? '' ) &&
-        '2.0.7' === ( $hub_pin['version'] ?? '' ) && 19 === ( $hub_identity['file_count'] ?? 0 ) &&
+    $full_client_pinned = $hub_identity['ok'] && '2.0.12' === ( $hub_identity['version'] ?? '' ) &&
+        '2.0.12' === ( $hub_pin['version'] ?? '' ) && 22 === ( $hub_identity['file_count'] ?? 0 ) &&
         isset( $hub_pin['file_manifest_sha256'], $hub_identity['file_manifest_sha256'] ) &&
         hash_equals( $hub_pin['file_manifest_sha256'], $hub_identity['file_manifest_sha256'] );
-    ys_h0_check( $full_client_pinned, 'H0-384 bundled version is literal 2.0.7 and package file manifest is pinned' );
+    ys_h0_check( $full_client_pinned, 'H0-384 bundled version is literal 2.0.12 and package file manifest is pinned' );
     $core_consumers = ys_h0_hub_core_consumers( $repo, $source );
     ys_h0_check( $core_consumers['ok'], 'H0-384 core consumer routes and toolbox menu slug are present', json_encode( $core_consumers, JSON_UNESCAPED_SLASHES ) );
 

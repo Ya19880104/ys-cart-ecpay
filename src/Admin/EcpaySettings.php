@@ -1281,8 +1281,10 @@ final class EcpaySettings {
 				$aliases      = array_keys( $gateway_ids );
 				$selected_ids = self::selected_ids_from_post( $aliases, $gateway_ids );
 				// 沒勾的方式由 YS CART 的方式開關與結帳清單關掉；開過的方式，外掛自己的開關留著，「金流設置」那一列才會在、店家才按得回來
-				// （見 Plugin::register_gateways()）。沒存過「金流設置」時沒有結帳清單，那一頁會把關掉的方式畫成開，照舊連外掛的開關一起關。
-				$keep_opened = null !== $payment_list['list'] && class_exists( '\YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState' );
+				// （見 Plugin::register_gateways()）。沒存過「金流設置」時沒有結帳清單，YS CART 3.0.5.1 以前的那一頁只看清單與外掛的開關、
+				// 不看方式開關，會把關掉的方式畫成開，所以連外掛的開關一起關；3.0.6 起會看方式開關，不用一起關。
+				$draws_methods = defined( 'YS_ECOMMERCE_VERSION' ) && version_compare( (string) YS_ECOMMERCE_VERSION, '3.0.6', '>=' );
+				$keep_opened   = ( null !== $payment_list['list'] || $draws_methods ) && class_exists( '\YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState' );
 				foreach ( $aliases as $alias ) {
 					$on = isset( $_POST[ 'ys_ec_ecpay_' . $alias . '_enabled' ] );
 					if ( ! $on && $keep_opened ) {

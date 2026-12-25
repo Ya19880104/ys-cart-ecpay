@@ -46,7 +46,7 @@ $check(
 	'map route accepts return_url/cart_scope and passes them to selector',
 	strpos( $plugin, "\$cart_scope = CartScope::resolve( \$params )" ) !== false
 		&& strpos( $plugin, "\$return_url  = esc_url_raw" ) !== false
-		&& preg_match( '/build_map_form_data\(\s*\$shipping_id,\s*\$context,\s*\$order_id,\s*\$cart_scope,\s*\$return_url,\s*\$payment_method,\s*\$subscription_id\s*\)/s', $plugin ) === 1
+		&& preg_match( '/build_map_form_data\(\s*\$shipping_id,\s*\$context,\s*\$order_id,\s*\$cart_scope,\s*\$return_url,\s*\$payment_method,\s*\$subscription_id,\s*\$page_order_id\s*\)/s', $plugin ) === 1
 );
 
 // 合流後：map transient 與 store payload 的 return context 欄位對齊為 8 空格
