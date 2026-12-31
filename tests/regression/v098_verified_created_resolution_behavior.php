@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace YangSheep\YSCartEcpay\Support {
     final class Settings {
         public static function logistics_credentials_for_method( string $method ): array { return [ 'merchant_id' => '2000132', 'hash_key' => '1234567890123456', 'hash_iv' => '6543210987654321' ]; }
+        public static function has_logistics_credentials_for_method( string $method ): bool { return true; }
         public static function logistics_endpoint( string $path, string $method = '' ): string { return 'https://fixture.invalid' . $path; }
     }
     final class ShippingMethodOperability {
@@ -105,13 +106,16 @@ namespace {
             $columns = [ 'order_id' => 'int', 'shipping_method' => 'string', 'provider' => 'string', 'operation_key' => 'string',
                 'attempt' => 'int', 'owner' => 'string', 'merchant_trade_no' => 'string', 'state' => 'string', 'active_order_key' => 'string',
                 'created_at' => 'string', 'updated_at' => 'string' ];
+            // 說明不是英文時，YS CART 改送十六進位；寫入與比對各自看自己那一句。
+            $hex = 'CONVERT(UNHEX(%s) USING utf8mb4)'; $hex_match = 'CAST(`note` AS BINARY) = CAST(' . $hex . ' AS BINARY)';
+            $hex_set = str_contains( $template, '`note` = ' . $hex ); $hex_where = str_contains( $template, $hex_match );
             $predicates = [];
             foreach ( $columns as $column => $type ) {
                 $predicates[] = '`' . $column . '` = ' . ( $type === 'int' ? '%d' : '%s' );
                 if ( $type === 'string' ) { $predicates[] = 'CAST(`' . $column . '` AS BINARY) = CAST(%s AS BINARY)'; }
             }
-            array_push( $predicates, '`provider_trade_no` IS NULL', '`label_id` IS NULL', '`id` = %d', '`note` = %s', 'CAST(`note` AS BINARY) = CAST(%s AS BINARY)' );
-            $expected = 'UPDATE wp_ys_ec_shipping_label_attempts SET `state` = %s, `provider_trade_no` = %s, `label_id` = %d, `note` = %s, `updated_at` = %s WHERE '
+            array_push( $predicates, '`provider_trade_no` IS NULL', '`label_id` IS NULL', '`id` = %d', ...( $hex_where ? [ $hex_match ] : [ '`note` = %s', 'CAST(`note` AS BINARY) = CAST(%s AS BINARY)' ] ) );
+            $expected = 'UPDATE wp_ys_ec_shipping_label_attempts SET `state` = %s, `provider_trade_no` = %s, `label_id` = %d, `note` = ' . ( $hex_set ? $hex : '%s' ) . ', `updated_at` = %s WHERE '
                 . implode( ' AND ', $predicates ) . ' AND ' . \YangSheep\Ecommerce\Services\Checkout\YSCheckoutTransactionFence::RENEWAL_SQL_V1;
             if ( $template !== $expected ) { $this->resolver_harness( 'unknown nullable full-CAS template' ); }
             $args = $this->resolver_prepared[ $sql ][1] ?? [];
@@ -120,11 +124,12 @@ namespace {
                 if ( $column === 'label_id' ? ! is_int( $args[ $index ] ?? null ) || $args[ $index ] <= 0 : ! is_string( $args[ $index ] ?? null ) ) {
                     $this->resolver_harness( 'full-CAS SET type' );
                 }
-                $data[ $column ] = $args[ $index ];
+                $data[ $column ] = 'note' === $column && $hex_set ? (string) hex2bin( $args[ $index ] ) : $args[ $index ];
             }
             $where = [ 'provider_trade_no' => null, 'label_id' => null ]; $cursor = 5;
             foreach ( $columns + [ 'id' => 'int', 'note' => 'string' ] as $column => $type ) {
                 $value = $args[ $cursor++ ] ?? null;
+                if ( 'note' === $column && $hex_where ) { $where[ $column ] = (string) hex2bin( (string) $value ); continue; }
                 if ( $type === 'int' ? ! is_int( $value ) || $value <= 0 : ! is_string( $value ) || ( $args[ $cursor++ ] ?? null ) !== $value ) {
                     $this->resolver_harness( 'full-CAS WHERE type/twin mismatch' );
                 }
@@ -175,12 +180,14 @@ namespace {
     if ( ! function_exists( 'get_current_user_id' ) ) { function get_current_user_id(): int { return 7; } }
     function wp_remote_post( string $url, array $args ): array {
         ++$GLOBALS['v098_http_calls'];
-        if ( $url !== 'https://fixture.invalid/Helper/QueryLogisticsTradeInfo/V5' || ( $args['timeout'] ?? null ) !== 30 ) { throw new RuntimeException( 'HARNESS unexpected provider endpoint/timeout' ); }
+        // 用訂單編號問的那一次等 15 秒，加上用物流編號問的 30 秒，不超過一般主機 60 秒的上限。
+        if ( $url !== 'https://fixture.invalid/Helper/QueryLogisticsTradeInfo/V5' || ( $args['timeout'] ?? null ) !== ( isset( $args['body']['MerchantTradeNo'] ) ? 15 : 30 ) ) { throw new RuntimeException( 'HARNESS unexpected provider endpoint/timeout' ); }
         $params = $GLOBALS['v098_params'];
         $credentials = Settings::logistics_credentials_for_method( 'ys_ec_ecpay_ship_unimart_c2c' );
         $params['CheckMacValue'] = CheckMacValue::generate( $params, $credentials['hash_key'], $credentials['hash_iv'], 'md5' );
         if ( $GLOBALS['v098_drift'] ) { $GLOBALS['v098_replacement'] = new V30502RebuildWpdb(); $GLOBALS['v098_replacement']->dbname = 'other_synthetic_site'; $GLOBALS['wpdb'] = $GLOBALS['v098_replacement']; }
-        return [ 'response' => [ 'code' => 200 ], 'body' => http_build_query( $params, '', '&' ) ];
+        $GLOBALS['v098_requests'][] = $args['body'];
+        return [ 'response' => [ 'code' => 200 ], 'body' => $GLOBALS['v098_body'] ?? http_build_query( $params, '', '&', PHP_QUERY_RFC3986 ) ];
     }
     function is_wp_error( mixed $value ): bool { return false; }
     function wp_remote_retrieve_response_code( array $value ): int { return $value['response']['code']; }
@@ -237,6 +244,44 @@ namespace {
         $result = $requester->query_status( '900000003', $context );
         check072( 'status query refuses a signed answer for another number: ' . $format, false === ( $result['success'] ?? true ) );
     }
+    // 訂單頁「重新建立物流單」：建單紀錄、記到訂單、放掉上一次都走真的 YS CART 與真的外掛；只有 HTTP 是假的。每一種回覆怎麼處理見 v123。
+    $GLOBALS['v098_transients'] = [];
+    if ( ! function_exists( '__' ) ) { function __( $text, $domain = '' ) { return $text; } }
+    if ( ! function_exists( 'absint' ) ) { function absint( $value ) { return abs( (int) $value ); } }
+    if ( ! function_exists( 'wp_timezone' ) ) { function wp_timezone() { return new DateTimeZone( 'Asia/Taipei' ); } }
+    if ( ! function_exists( 'wp_get_current_user' ) ) { function wp_get_current_user() { return (object) [ 'ID' => 7, 'user_login' => 'shop-admin' ]; } }
+    if ( ! function_exists( 'get_transient' ) ) { function get_transient( $key ) { return $GLOBALS['v098_transients'][ $key ] ?? false; } }
+    if ( ! function_exists( 'set_transient' ) ) { function set_transient( $key, $value, $ttl = 0 ) { $GLOBALS['v098_transients'][ $key ] = $value; return true; } }
+    if ( ! function_exists( 'delete_transient' ) ) { function delete_transient( $key ) { unset( $GLOBALS['v098_transients'][ $key ] ); return true; } }
+    if ( ! class_exists( 'WP_REST_Request' ) ) { class WP_REST_Request { public function __construct( public array $params = [] ) {} public function get_param( $name ) { return $this->params[ $name ] ?? null; } } }
+    if ( ! class_exists( 'WP_REST_Response' ) ) { class WP_REST_Response { public function __construct( public $data = null, public int $status = 200 ) {} public function get_data() { return $this->data; } public function get_status() { return $this->status; } } }
+    if ( ! class_exists( 'YangSheep\\Ecommerce\\Admin\\YSOrderAdmin' ) ) { class V098OrderAdmin { public static function log_order_event( int $id, string $action, array $data = [] ): void {} } class_alias( 'V098OrderAdmin', 'YangSheep\\Ecommerce\\Admin\\YSOrderAdmin' ); }
+    foreach ( [ 'Api/Storefront/YSRouteRegistrar.php', 'Api/Admin/YSAdminResponse.php', 'Api/Admin/YSOrdersAdminController.php' ] as $relative ) { require_once $core . '/src/' . $relative; }
+    $press = static function (): ?WP_REST_Response {
+        $gate = 'YangSheep\\YSCartEcpay\\Shipping\\Ecpay\\EcpayUnknownShipment'; $request = new WP_REST_Request();
+        $request->params = [ 'id' => 42, 'resolution' => 'not_created' ];
+        $handler = [ 'callback' => [ new YangSheep\Ecommerce\Api\Admin\YSOrdersAdminController(), 'resolve_shipment_attempt' ] ];
+        return class_exists( $gate ) ? $gate::check_before_release( null, $request, '', $handler ) : new WP_REST_Response( [ 'message' => 'GATE_ABSENT' ], 500 );
+    };
+    $said = static fn( ?WP_REST_Response $response ): string => null === $response ? '' : (string) ( $response->get_data()['message'] ?? '' );
+    foreach ( [ '沒有收到結果' => 'indeterminate', '停在已送出' => 'submitted' ] as $name => $state ) {
+        [ , $db, $attempt ] = setup098(); $GLOBALS['v098_requests'] = []; $GLOBALS['v098_transients'] = [];
+        $GLOBALS['v098_params'] += [ 'TradeDate' => '2026/08/12 09:30:02' ];
+        $db->rows['wp_ys_ec_shipping_label_attempts'][0] = array_replace( $db->rows['wp_ys_ec_shipping_label_attempts'][0], [ 'state' => $state, 'created_at' => '2026-08-12 09:30:00', 'updated_at' => '2026-08-12 09:30:00' ] );
+        $orders = $db->rows['wp_ys_ec_orders']; $response = $press();
+        $labels = $db->rows['wp_ys_ec_shipping_labels']; $saved = $db->rows['wp_ys_ec_shipping_label_attempts'];
+        check072( "重新建立物流單（{$name}）、綠界已經建好：停下來，寫出物流編號 -- " . $said( $response ), 409 === $response?->get_status() && str_contains( $said( $response ), '900000003' ) && str_contains( $said( $response ), '已記到訂單' ) );
+        check072( "重新建立物流單（{$name}）：先用訂單編號問，再用查到的物流編號問一次", [ [ $attempt->merchant_trade_no, null ], [ null, '900000003' ] ] === array_map( static fn( $body ) => [ $body['MerchantTradeNo'] ?? null, $body['AllPayLogisticsID'] ?? null ], $GLOBALS['v098_requests'] ) );
+        check072( "重新建立物流單（{$name}）：訂單有這一張物流單與寄件編號，建單紀錄收成已建立，沒有多一次建單", 1 === count( $labels ) && '900000003' === $labels[0]['provider_trade_no'] && '123456789012' === $labels[0]['cvs_payment_no'] && '1234' === $labels[0]['validation_no'] && 0 === (int) $labels[0]['is_cancelled']
+            && 1 === count( $saved ) && 'created' === $saved[0]['state'] && (int) $saved[0]['label_id'] === (int) $labels[0]['id'] && $db->rows['wp_ys_ec_orders'] === $orders && Maintenance::$tokens === [] );
+        check072( "重新建立物流單（{$name}）：之後放不掉，不會再建一張", ! Authority::resolve_indeterminate( $attempt->operation_key, 'not_created', 'fixture' ) && 'created' === $db->rows['wp_ys_ec_shipping_label_attempts'][0]['state'] );
+    }
+    [ , $db, $attempt ] = setup098(); $GLOBALS['v098_body'] = '0|查無此物流訂單';
+    $db->rows['wp_ys_ec_shipping_label_attempts'][0] = array_replace( $db->rows['wp_ys_ec_shipping_label_attempts'][0], [ 'created_at' => '2026-08-12 09:30:00', 'updated_at' => '2026-08-12 09:30:00' ] );
+    $before = $db->rows; $first = $press(); $untouched = $db->rows === $before; $second = $press();
+    check072( '重新建立物流單、綠界沒有給物流單：第一次停下來，寫出綠界回了什麼，資料沒有變 -- ' . $said( $first ), 409 === $first?->get_status() && str_contains( $said( $first ), '綠界回覆「查無此物流訂單」' ) && $untouched );
+    check072( '重新建立物流單、綠界沒有給物流單：再按一次交給 YS CART 放掉，真的放得掉', null === $second && Authority::resolve_indeterminate( $attempt->operation_key, 'not_created', 'fixture' ) && 'terminal_failed' === $db->rows['wp_ys_ec_shipping_label_attempts'][0]['state'] && [] === $db->rows['wp_ys_ec_shipping_labels'] );
+    unset( $GLOBALS['v098_body'] );
     echo "MODELS existing_finite_Core_storage_order_registry,finite_settings_maintenance_wp_remote_post; native_db=false; supplier_api=false\n";
     echo 'RESULT ' . $pass072 . ' PASS / ' . $fail072 . " FAIL\n";
     exit( $fail072 > 0 || ! empty( $GLOBALS['v30502_harness'] ) ? 2 : 0 );

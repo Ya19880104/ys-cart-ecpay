@@ -130,6 +130,9 @@ final class EcpayPaymentController {
 			return;
 		}
 
+		if ( $this->acknowledge_handled_payment( $order, $detail_now, $params, $action ) ) {
+			return;
+		}
 		$this->intercept_late_callback( $order, $params, $merchant_id, $environment, $action );
 		if ( EcpayPaymentAttempt::historical_callback_matches(
 			$order,
@@ -250,6 +253,9 @@ final class EcpayPaymentController {
 			// The current callback may have lost its lifecycle CAS to a repay
 			// rotation. Re-read and record it against the newly durable predecessor
 			// receipt; never ACK a late paid callback based only on the stale read.
+			if ( $this->acknowledge_handled_payment( $order, OrderPaymentDetail::read( (int) $order->id ) ?? [], $params, $action ) ) {
+				return;
+			}
 			$this->intercept_late_callback( $order, $params, $merchant_id, $environment, $action, true );
 		}
 		// 綁得上目前付款嘗試的成功通知，核心以訂單已結束、未付款拒絕
@@ -811,6 +817,24 @@ final class EcpayPaymentController {
 			trim( sanitize_text_field( (string) ( $params['TradeNo'] ?? '' ) ) ),
 			$params['TradeAmt'] ?? null
 		);
+	}
+
+	/**
+	 * 店家確認處理過、訂單已經改回等候付款的那筆付款，綠界又通知一次：回 1|OK，不查單、不寫訂單、不通知店家。
+	 *
+	 * @param array<string,mixed>  $detail
+	 * @param array<string,string> $params
+	 */
+	private function acknowledge_handled_payment( object $order, array $detail, array $params, string $action ): bool {
+		if ( EcpayPaymentAttempt::ACTION_SUCCESS !== $action
+			|| ! EcpayPaymentAttempt::payment_handled_by_store( $detail, $params['TradeNo'] ?? null, (string) ( $params['MerchantTradeNo'] ?? '' ) ) ) {
+			return false;
+		}
+		YSLogger::info( 'ecpay', '綠界再次通知店家已經處理過的付款；已回覆收到，訂單沒有變更', [
+			'order_id' => (int) $order->id,
+		] );
+		$this->respond_text( '1|OK' );
+		return true;
 	}
 
 	/** @param array<string,string> $params */

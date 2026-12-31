@@ -30,6 +30,8 @@
  *       讀不到商品重量、連線證明不過、維護鎖照舊可重試；兩條路徑的「不能用」「代收方式對不上」訊息是中文、同一句。
  *   E9  核心的真實順序：授權前前置驗證通過 → 授權後建單送出一次、送的是核心發的編號；
  *       建單時沒有編號照樣不送；前置驗證拿到的編號若有帶，照樣驗長度。
+ *   E11 0 元訂單、不代收（YS CART 3.0.7 起）：兩條路徑都改送商品原價合計，最少 1 元、超過上限送上限；代收、金額不是 0、
+ *       更早的核心照舊。明細讀不到就不送、可重試。資料是測試站真的 0 元訂單（fixtures/zero_total_order_items.json）。
  *   P1  與 create_order() 對拍：同一組設定、同一張單，11 個物流方式 × 付款方式，
  *       exact 送出的端點與全部欄位逐一相同；憑證來源各情境兩邊同樣送（請求相同）或同樣不送；
  *       含「只有舊的 provider 啟用鍵」的站（一般路徑讀的時候會搬遷，exact 只讀不寫、判定相同）。
@@ -210,6 +212,10 @@ namespace {
 		public int $ambient_settings_reads = 0;
 		public int $ambient_option_ops = 0;
 		public int $fenced_writes = 0;
+		/** @var list<array<string,mixed>> 訂單明細表（E11） */
+		public array $order_items = [];
+		public int $order_item_reads = 0;
+		public bool $order_items_broken = false;
 		/** @var null|callable(string,V069_Wpdb):void */
 		public $before_query = null;
 		/** @var null|callable(string,V069_Wpdb):void */
@@ -298,11 +304,29 @@ namespace {
 						$rows[] = (object) [ 'option_name' => (string) $name, 'option_value' => (string) $value ];
 					}
 				}
+			} elseif ( 1 === preg_match( '/^SELECT \* FROM wp_ys_ec_order_items WHERE order_id = (\d+) ORDER BY id ASC$/', $sql, $match ) ) {
+				$rows = $this->order_item_rows( $match[1] );
+			} elseif ( 1 === preg_match( '/^SELECT CASE WHEN .+ THEN 1 ELSE 0 END AS ys_session_proof, ys_row\.\* FROM \( SELECT 1 AS ys_probe_one \) AS ys_probe LEFT JOIN wp_ys_ec_order_items AS ys_row ON ys_row\.order_id = (\d+) ORDER BY ys_row\.id ASC$/', $sql, $match ) ) {
+				// LEFT JOIN：沒有明細時也有一列，欄位都是 NULL。
+				$proof = $this->fence_state( $sql )[1] ? '1' : '0';
+				foreach ( $this->order_item_rows( $match[1] ) ?: ( '' === $this->last_error ? [ (object) [ 'id' => null ] ] : [] ) as $row ) {
+					$rows[] = (object) ( [ 'ys_session_proof' => $proof ] + (array) $row );
+				}
 			} else {
 				$this->unexpected[] = $sql;
 			}
 			$this->leave( $sql );
 			return $rows;
+		}
+
+		/** @return list<object> */
+		private function order_item_rows( string $order_id ): array {
+			++$this->order_item_reads;
+			if ( $this->order_items_broken ) {
+				$this->last_error = 'v069: order items unreadable';
+				return [];
+			}
+			return array_map( static fn( array $row ): object => (object) $row, array_values( array_filter( $this->order_items, static fn( array $row ): bool => $order_id === $row['order_id'] ) ) );
 		}
 
 		public function query( $sql ) {
@@ -712,6 +736,8 @@ namespace {
 			'owner_context'   => 'renewal',
 			'table_prefix'    => $db->prefix,
 			'effect_time'     => '2026-11-06 09:30:00',
+			// 核心 admission 當下凍結的四張表（YSSubscription::PROFILE_FENCE_TABLE_ROLES），帶連線憑據讀訂單明細要用。
+			'tables'          => [ 'orders' => $root . 'orders', 'order_items' => $root . 'order_items', 'order_created_outbox' => $root . 'order_created_outbox', 'subscriptions' => $root . 'subscriptions' ],
 			'domain_tables'   => $tables,
 			'consumer_tables' => $consumer,
 		], $override );
@@ -1535,6 +1561,137 @@ namespace {
 			"P3 [修前紅] {$label} without RtnMsg: exact leaves the message empty, create_order() keeps the local sentence, nothing else differs",
 			'legacy=' . v069_brief( $legacy_run ) . ' exact=' . v069_brief( $exact_run )
 		);
+	}
+
+	// ═══ E11：0 元訂單、不代收 → 送商品原價合計（YS CART 3.0.7 起） ═══════════════════════════
+	$zero_rows     = (array) json_decode( (string) file_get_contents( __DIR__ . '/fixtures/zero_total_order_items.json' ), true );
+	$zero_refused  = '訂單金額是 0 元，綠界物流單的金額至少要 1 元，所以沒有建立物流單。請核對訂單金額，或改用其他物流方式。';
+	$items_unread  = '這張訂單是 0 元，綠界物流單要填商品原價，但這次沒有讀到訂單的商品，所以沒有建立物流單。請重新操作一次。';
+	$zero_settings = v069_site_settings();
+	$GLOBALS['v069_ambient_settings'] = $zero_settings;
+	/** 同一張訂單走四次：一般前置驗證、一般建單、exact 前置驗證（授權前的形狀）、exact 建單。 */
+	$zero_run = static function ( string $method_class, array $items, array $order = [], ?callable $prepare = null ) use ( $zero_settings ): array {
+		$method_id = ( new $method_class() )->get_id();
+		$order     = $order + [ 'order_id' => (int) ( $items[0]['order_id'] ?? 91 ), 'product_amount' => 0, 'payment_method' => '', 'collection_mode' => 'prepaid' ];
+		$tuple     = v069_tuple( 'CVS' === EcpayShippingCatalog::get( $method_id )['logistics_type'] ? 'SITE-C2C' : 'SITE-B2C' );
+		$out       = [ 'reads' => [] ];
+		foreach ( [ 'legacy_preflight', 'legacy', 'exact_preflight', 'exact' ] as $path ) {
+			$site              = v069_site( $zero_settings );
+			$site->order_items = $items;
+			if ( null !== $prepare ) {
+				$prepare( $site );
+			}
+			$requester = new EcpayShippingRequester( new $method_class() );
+			$full      = v069_order( $method_id, $order );
+			$answer    = [ v069_signed( $tuple, 'YSL069T0001' ) ];
+			if ( 'legacy_preflight' === $path ) {
+				$GLOBALS['wpdb'] = $site;
+				try {
+					$requester->preflight( $full );
+					$out[ $path ] = null;
+				} catch ( \Throwable $error ) {
+					$out[ $path ] = $error;
+				}
+			} elseif ( 'legacy' === $path ) {
+				$out[ $path ] = v069_legacy( $requester, $full, $site, $answer );
+			} elseif ( 'exact_preflight' === $path ) {
+				$out[ $path ] = v069_exact_preflight_error( $requester, v069_core_order( $method_id, $order ), $site, v069_fence( $site ) );
+			} else {
+				$out[ $path ] = v069_exact( $requester, $full, $site, v069_fence( $site ), $answer );
+			}
+			$out['reads'][ $path ] = $site->order_item_reads;
+		}
+		return $out;
+	};
+	$zero_sent = static function ( array $run ): array {
+		$out = [];
+		foreach ( [ 'legacy', 'exact' ] as $path ) {
+			$body         = $run[ $path ]['http'][0]['body'] ?? [];
+			$out[ $path ] = [ count( $run[ $path ]['http'] ), $body['GoodsAmount'] ?? null, $body['CollectionAmount'] ?? null, $body['IsCollection'] ?? null, $run[ $path ]['result']['success'] ?? null ];
+		}
+		return $out;
+	};
+	$zero_detail = static fn( array $run ): string => (string) json_encode( [ 'sent' => $zero_sent( $run ), 'reads' => $run['reads'], 'legacy' => v069_brief( $run['legacy'] ), 'exact' => v069_brief( $run['exact'] ), 'pre' => [ $error_text( $run['legacy_preflight'] ), $error_text( $run['exact_preflight'] ) ] ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES );
+	$zero_check  = static function ( string $label, array $run, string $goods, ?string $collection = null ) use ( $check, $zero_sent, $zero_detail ): void {
+		$want = [ 1, $goods, $collection, 'N', true ];
+		$check( null === $run['legacy_preflight'] && null === $run['exact_preflight'] && [ 'legacy' => $want, 'exact' => $want ] === $zero_sent( $run ), $label, $zero_detail( $run ) );
+	};
+	$zero_blocked = static function ( string $label, array $run, string $message, bool $retry ) use ( $check, $want_class, $zero_detail ): void {
+		$check(
+			$message === $run['legacy_preflight']?->getMessage() && 'RuntimeException: ' . $message === $run['legacy']['threw'] && [] === $run['legacy']['http']
+				&& $message === $run['exact_preflight']?->getMessage() && ( $retry ? 'RuntimeException' : $want_class ) === get_class( $run['exact_preflight'] )
+				&& v069_not_sent( $run['exact'], $retry ) && $message === ( $run['exact']['result']['message'] ?? null ),
+			$label,
+			$zero_detail( $run )
+		);
+	};
+	$tcat   = \YangSheep\YSCartEcpay\Shipping\Ecpay\EcpayShippingTcat::class;
+	$family = \YangSheep\YSCartEcpay\Shipping\Ecpay\EcpayShippingFamilyC2C::class;
+
+	$run = $zero_run( $tcat, $zero_rows['home']['items'] );
+	$zero_blocked( 'E11a without the Core class of 3.0.7 a zero-total order is refused as before (both paths, not retryable)', $run, $zero_refused, false );
+	$check( 0 === array_sum( $run['reads'] ), 'E11b without that class the order items are not read', $zero_detail( $run ) );
+
+	// 核心的類別從這裡開始照需要載入；YSUsedPaymentCode 在不在就看這個核心。
+	spl_autoload_register( static function ( string $class ) use ( $v069_core ): void {
+		$file = $v069_core . '/src/' . str_replace( '\\', '/', substr( $class, strlen( 'YangSheep\\Ecommerce\\' ) ) ) . '.php';
+		if ( str_starts_with( $class, 'YangSheep\\Ecommerce\\' ) && is_file( $file ) ) {
+			require_once $file;
+		}
+	} );
+	$zero_new = class_exists( 'YangSheep\\Ecommerce\\Services\\Payment\\YSUsedPaymentCode' );
+	echo 'NOTE  E11 this Core ' . ( $zero_new ? 'prices zero-total orders by their goods' : 'keeps refusing zero-total orders' ) . "\n";
+	$half = array_replace( $zero_rows['home']['items'][1], [ 'unit_price' => '333.50', 'quantity' => '1' ] );
+	$gift = array_replace( $zero_rows['home']['items'][1], [ 'unit_price' => '0.00', 'line_total' => '0.00' ] );
+	if ( ! $zero_new ) {
+		$run = $zero_run( $tcat, $zero_rows['home']['items'] );
+		$zero_blocked( 'E11c an older Core refuses a zero-total order as before', $run, $zero_refused, false );
+		$check( 0 === array_sum( $run['reads'] ), 'E11d an older Core does not read the order items', $zero_detail( $run ) );
+	} else {
+		$zero_check( 'E11c home delivery sends the goods price before the coupon (500 x 2 + 650), no collection', $zero_run( $tcat, $zero_rows['home']['items'] ), '1650' );
+		$zero_check( 'E11d a C2C store pickup over the 20,000 limit sends 20000', $zero_run( $family, $zero_rows['over_max']['items'] ), '20000' );
+		$zero_check( 'E11e 7-ELEVEN C2C repeats the same amount in CollectionAmount while IsCollection stays N', $zero_run( EcpayShippingUnimartC2C::class, $zero_rows['over_max']['items'] ), '20000', '20000' );
+		$zero_check( 'E11f home delivery has no limit: 25000 is sent as is', $zero_run( $tcat, $zero_rows['over_max']['items'] ), '25000' );
+		$zero_check( 'E11g goods that are all free (gifts) send 1', $zero_run( $tcat, [ $gift ] ), '1' );
+		$zero_check( 'E11h the goods price is rounded to the nearest dollar', $zero_run( $tcat, [ $half ] ), '334' );
+		$zero_check( 'E11i an order without items sends 1', $zero_run( $tcat, [] ), '1' );
+		$run = $zero_run( $tcat, $zero_rows['home']['items'], [ 'product_amount' => 0.3 ] );
+		$zero_check( 'E11j a total below half a dollar counts as zero', $run, '1650' );
+
+		$run = $zero_run( $family, $zero_rows['home']['items'], [ 'payment_method' => 'ys_ec_cod', 'collection_mode' => 'collect' ] );
+		$zero_blocked( 'E11k cash on delivery is still refused at zero', $run, $zero_refused, false );
+		$check( 0 === array_sum( $run['reads'] ), 'E11l cash on delivery does not read the order items', $zero_detail( $run ) );
+		$run = $zero_run( $tcat, $zero_rows['paid']['items'], [ 'product_amount' => 300 ] );
+		$zero_check( 'E11m an order with a total keeps sending the order total', $run, '300' );
+		$check( 0 === array_sum( $run['reads'] ), 'E11n an order with a total does not read the order items', $zero_detail( $run ) );
+		$run = $zero_run( $tcat, $zero_rows['home']['items'], [ 'product_amount' => -5 ] );
+		$zero_blocked( 'E11o a negative total is still refused', $run, str_replace( '是 0 元', '是 -5 元', $zero_refused ), false );
+
+		$run = $zero_run( $tcat, $zero_rows['home']['items'], [], static function ( V069_Wpdb $db ): void { $db->order_items_broken = true; } );
+		$zero_blocked( 'E11p unreadable order items: nothing is sent and the Core may retry', $run, $items_unread, true );
+		$check( [ 1, 1, 1, 1 ] === array_values( $run['reads'] ), 'E11q each path tried to read the items exactly once', $zero_detail( $run ) );
+
+		// 讀明細的途中全域連線被換成別站：exact 不送，別站沒有任何 SQL。
+		$other = new V069_Wpdb( '202', 'site_b' );
+		$run   = $zero_run( $tcat, $zero_rows['home']['items'], [], static function ( V069_Wpdb $db ) use ( $other ): void {
+			$db->after_query = static function ( string $sql ) use ( $other ): void {
+				if ( str_contains( $sql, 'ys_session_proof' ) ) {
+					$GLOBALS['wpdb'] = $other;
+				}
+			};
+		} );
+		$check( v069_not_sent( $run['exact'] ) && null !== $run['exact_preflight'] && [] === $other->queries, 'E11r the exact path does not send after the connection changes while the items are read', $zero_detail( $run ) );
+		// 連線身分已經不是派送的那一條：明細不算讀到。
+		$site              = v069_site( $zero_settings );
+		$site->order_items = $zero_rows['home']['items'];
+		$fence             = v069_fence( $site );
+		$site->before_query = static function ( string $sql, V069_Wpdb $db ): void {
+			if ( str_contains( $sql, 'ys_session_proof' ) ) {
+				$db->connection_id = '999';
+			}
+		};
+		$run = v069_exact( new EcpayShippingRequester( new $tcat() ), v069_order( 'ys_ec_ecpay_ship_tcat', [ 'order_id' => 91, 'product_amount' => 0, 'payment_method' => '' ] ), $site, $fence, [ v069_signed( v069_tuple( 'SITE-B2C' ), 'YSL069T0001' ) ] );
+		$check( v069_not_sent( $run ), 'E11s the exact path does not send after a reconnect while the items are read', v069_brief( $run ) );
 	}
 
 	$unexpected = [];

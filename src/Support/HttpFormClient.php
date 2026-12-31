@@ -37,7 +37,7 @@ final class HttpFormClient {
 
 	/**
 	 * @param array<string,mixed> $fields
-	 * @return array{success:bool,outcome:string,body:string,params:array<string,string>,message:string}
+	 * @return array{success:bool,outcome:string,status:int,body:string,params:array<string,string>,message:string} status 是 HTTP 狀態碼；沒有收到回覆是 0。
 	 */
 	private function post_with_parser( string $url, array $fields, int $timeout, bool $verified_encoded ): array {
 		$response = wp_remote_post( $url, [
@@ -55,6 +55,7 @@ final class HttpFormClient {
 			return [
 				'success' => false,
 				'outcome' => 'indeterminate',
+				'status'  => 0,
 				'body'    => '',
 				'params'  => [],
 				'message' => sprintf( '連線綠界時發生錯誤，沒有收到綠界完整的回覆。連線時的錯誤：「%s」。請到綠界後台查看這張訂單的物流單。', $response->get_error_message() ),
@@ -67,6 +68,7 @@ final class HttpFormClient {
 			return [
 				'success' => false,
 				'outcome' => 'indeterminate',
+				'status'  => $code,
 				'body'    => (string) wp_remote_retrieve_body( $response ),
 				'params'  => [],
 				'message' => sprintf( '綠界回覆 HTTP %d，沒有讀到處理結果。請到綠界後台查看這張訂單的物流單。', $code ),
@@ -81,6 +83,7 @@ final class HttpFormClient {
 		return [
 			'success' => true,
 			'outcome' => '',
+			'status'  => $code,
 			'body'    => $body,
 			'params'  => $params,
 			'message' => '',

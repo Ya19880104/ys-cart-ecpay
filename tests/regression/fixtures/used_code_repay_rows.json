@@ -1,0 +1,1254 @@
+{
+	"issued": {
+		"id": 80,
+		"status": "offline_payment",
+		"gateway_id": "ys_ec_ecpay_atm",
+		"payment_method": "ys_ec_ecpay_atm",
+		"gateway_trade_no": null,
+		"total": "500",
+		"currency": "TWD",
+		"payment_detail": {
+			"ys_payment_attempt": {
+				"id": "EC261226026",
+				"generation": 1,
+				"nonce": "e2ab03733c2cf15558494655ce0fb79a",
+				"provider": "ecpay",
+				"gateway_id": "ys_ec_ecpay_atm",
+				"started_at": "2026-12-26 12:26:58"
+			},
+			"ys_payment_dispatch": {
+				"token": "20cda715e097ae1c0e6feba38b98ce3d",
+				"operation_key": "f52de1cb4acc2ebdee4a52c4132a6740b56683fad39bc2a45ecb8f3cc684d6ab",
+				"gateway_id": "ys_ec_ecpay_atm",
+				"attempt_generation": 1,
+				"attempt_nonce": "e2ab03733c2cf15558494655ce0fb79a",
+				"state": "submitted",
+				"started_at": 1798288018,
+				"expires_at": 1798288198,
+				"submitted_at": 1798288018,
+				"payable_handoff": {
+					"nonce": "776ebca9c9fcda9f57c1e42e821e109d",
+					"operation_key": "f52de1cb4acc2ebdee4a52c4132a6740b56683fad39bc2a45ecb8f3cc684d6ab",
+					"claimed_at": 1798288018,
+					"kind": "provider"
+				}
+			},
+			"checkout_gateway_id": "ys_ec_ecpay_atm",
+			"checkout_total_minor": 50000,
+			"_ys_payment_refs": [
+				{
+					"index": 1,
+					"number": "EC261226026",
+					"provider": "ecpay",
+					"operation_key": "f52de1cb4acc2ebdee4a52c4132a6740b56683fad39bc2a45ecb8f3cc684d6ab"
+				}
+			],
+			"_ys_payment_ref_seq": 1,
+			"mer_trade_no": "EC261226026",
+			"ecpay_merchant_trade_no": "EC261226026",
+			"ecpay_operation_key": "f52de1cb4acc2ebdee4a52c4132a6740b56683fad39bc2a45ecb8f3cc684d6ab",
+			"payment_provider": "ecpay",
+			"payment_method": "ys_ec_ecpay_atm",
+			"ecpay_charged_amount": 500,
+			"ecpay_environment": "stage",
+			"ecpay_merchant_id": "3002607",
+			"ecpay_payment_type": "ATM_LAND",
+			"payment_type": "atm",
+			"trade_status": "2",
+			"trade_no": "26122620288008505",
+			"gateway_trade_no": "26122620288008505",
+			"pay_no": "9103522175887271",
+			"bank_type": "005",
+			"expire_date": "2026/12/29",
+			"installment_period": 0,
+			"first_amt": 0,
+			"each_amt": 0,
+			"response_code": "2",
+			"response_message": "Get VirtualAccount Succeeded",
+			"paid_amount": 0
+		}
+	},
+	"paid": {
+		"id": 80,
+		"status": "processing",
+		"gateway_id": "ys_ec_ecpay_atm",
+		"payment_method": "ys_ec_ecpay_atm",
+		"gateway_trade_no": "26122620288008505",
+		"total": "500",
+		"currency": "TWD",
+		"payment_detail": {
+			"ys_payment_attempt": {
+				"id": "EC261226026",
+				"generation": 1,
+				"nonce": "e2ab03733c2cf15558494655ce0fb79a",
+				"provider": "ecpay",
+				"gateway_id": "ys_ec_ecpay_atm",
+				"started_at": "2026-12-26 12:26:58"
+			},
+			"ys_payment_dispatch": {
+				"token": "20cda715e097ae1c0e6feba38b98ce3d",
+				"operation_key": "f52de1cb4acc2ebdee4a52c4132a6740b56683fad39bc2a45ecb8f3cc684d6ab",
+				"gateway_id": "ys_ec_ecpay_atm",
+				"attempt_generation": 1,
+				"attempt_nonce": "e2ab03733c2cf15558494655ce0fb79a",
+				"state": "terminal",
+				"started_at": 1798288018,
+				"expires_at": 1798288198,
+				"submitted_at": 1798288018,
+				"payable_handoff": {
+					"nonce": "776ebca9c9fcda9f57c1e42e821e109d",
+					"operation_key": "f52de1cb4acc2ebdee4a52c4132a6740b56683fad39bc2a45ecb8f3cc684d6ab",
+					"claimed_at": 1798288018,
+					"kind": "provider"
+				},
+				"result": "success",
+				"ended_at": 1798288025,
+				"resolved_by": "lifecycle"
+			},
+			"checkout_gateway_id": "ys_ec_ecpay_atm",
+			"checkout_total_minor": 50000,
+			"_ys_payment_refs": [
+				{
+					"index": 1,
+					"number": "EC261226026",
+					"provider": "ecpay",
+					"operation_key": "f52de1cb4acc2ebdee4a52c4132a6740b56683fad39bc2a45ecb8f3cc684d6ab"
+				}
+			],
+			"_ys_payment_ref_seq": 1,
+			"mer_trade_no": "EC261226026",
+			"ecpay_merchant_trade_no": "EC261226026",
+			"ecpay_operation_key": "f52de1cb4acc2ebdee4a52c4132a6740b56683fad39bc2a45ecb8f3cc684d6ab",
+			"payment_provider": "ecpay",
+			"payment_method": "ys_ec_ecpay_atm",
+			"ecpay_charged_amount": 500,
+			"ecpay_environment": "stage",
+			"ecpay_merchant_id": "3002607",
+			"ecpay_payment_type": "ATM_LAND",
+			"payment_type": "atm",
+			"trade_status": "1",
+			"trade_no": "26122620288008505",
+			"gateway_trade_no": "26122620288008505",
+			"pay_no": "9103522175887271",
+			"bank_type": "005",
+			"expire_date": "2026/12/29",
+			"installment_period": 0,
+			"first_amt": 0,
+			"each_amt": 0,
+			"response_code": "1",
+			"response_message": "交易成功",
+			"paid_amount": 500
+		}
+	},
+	"used": {
+		"id": 80,
+		"status": "offline_payment",
+		"gateway_id": "ys_ec_ecpay_atm",
+		"payment_method": "ys_ec_ecpay_atm",
+		"gateway_trade_no": "26122620288008505",
+		"total": "500",
+		"currency": "TWD",
+		"payment_detail": {
+			"ys_payment_attempt": {
+				"id": "EC261226026",
+				"generation": 1,
+				"nonce": "e2ab03733c2cf15558494655ce0fb79a",
+				"provider": "ecpay",
+				"gateway_id": "ys_ec_ecpay_atm",
+				"started_at": "2026-12-26 12:26:58"
+			},
+			"ys_payment_dispatch": {
+				"token": "20cda715e097ae1c0e6feba38b98ce3d",
+				"operation_key": "f52de1cb4acc2ebdee4a52c4132a6740b56683fad39bc2a45ecb8f3cc684d6ab",
+				"gateway_id": "ys_ec_ecpay_atm",
+				"attempt_generation": 1,
+				"attempt_nonce": "e2ab03733c2cf15558494655ce0fb79a",
+				"state": "terminal",
+				"started_at": 1798288018,
+				"expires_at": 1798288198,
+				"submitted_at": 1798288018,
+				"payable_handoff": {
+					"nonce": "776ebca9c9fcda9f57c1e42e821e109d",
+					"operation_key": "f52de1cb4acc2ebdee4a52c4132a6740b56683fad39bc2a45ecb8f3cc684d6ab",
+					"claimed_at": 1798288018,
+					"kind": "provider"
+				},
+				"result": "success",
+				"ended_at": 1798288025,
+				"resolved_by": "lifecycle"
+			},
+			"checkout_gateway_id": "ys_ec_ecpay_atm",
+			"checkout_total_minor": 50000,
+			"_ys_payment_refs": [
+				{
+					"index": 1,
+					"number": "EC261226026",
+					"provider": "ecpay",
+					"operation_key": "f52de1cb4acc2ebdee4a52c4132a6740b56683fad39bc2a45ecb8f3cc684d6ab"
+				}
+			],
+			"_ys_payment_ref_seq": 1,
+			"mer_trade_no": "EC261226026",
+			"ecpay_merchant_trade_no": "EC261226026",
+			"ecpay_operation_key": "f52de1cb4acc2ebdee4a52c4132a6740b56683fad39bc2a45ecb8f3cc684d6ab",
+			"payment_provider": "ecpay",
+			"payment_method": "ys_ec_ecpay_atm",
+			"ecpay_charged_amount": 500,
+			"ecpay_environment": "stage",
+			"ecpay_merchant_id": "3002607",
+			"ecpay_payment_type": "ATM_LAND",
+			"payment_type": "atm",
+			"trade_status": "1",
+			"trade_no": "26122620288008505",
+			"gateway_trade_no": "26122620288008505",
+			"pay_no": "9103522175887271",
+			"bank_type": "005",
+			"expire_date": "2026/12/29",
+			"installment_period": 0,
+			"first_amt": 0,
+			"each_amt": 0,
+			"response_code": "1",
+			"response_message": "交易成功",
+			"paid_amount": 500,
+			"_ys_payment_settlement": {
+				"schema": 1,
+				"blocked_payment": {
+					"a89636405c7d3d3c9c672b1281b4e7ed8561d5c3112973645913960bf765aa7b": {
+						"reason": "stale_attempt",
+						"trade_no": "26122620288008505",
+						"mer_trade_no": "EC261226026",
+						"amount": "500.00",
+						"detected_at": 1798288049,
+						"currency": "TWD",
+						"gateway_id": "ys_ec_ecpay_atm",
+						"earlier": true,
+						"handled_at": 1798288049,
+						"reopened_original": {
+							"paid_at": "2026-12-26 12:27:05",
+							"refunded": "0.00",
+							"trades": [
+								"26122620288008505"
+							],
+							"mers": [
+								"EC261226026"
+							],
+							"sessions": [],
+							"column": "26122620288008505",
+							"print": "30d0b9f6cd11e808388717d0b6b9e74addf10bd94748757fb66df26812bcd7de"
+						}
+					}
+				},
+				"notices": {
+					"blocked_payment": {
+						"a89636405c7d3d3c9c672b1281b4e7ed8561d5c3112973645913960bf765aa7b": 1798288049
+					}
+				}
+			}
+		}
+	},
+	"used_rotated": {
+		"id": 80,
+		"status": "pending",
+		"gateway_id": "ys_ec_ecpay_atm",
+		"payment_method": "ys_ec_ecpay_atm",
+		"gateway_trade_no": "",
+		"total": "500",
+		"currency": "TWD",
+		"payment_detail": {
+			"ys_payment_dispatch": {
+				"token": "63f3c4738a551bf02979746d6aab4333",
+				"operation_key": "4014fc8b7fc590730a77de1358b0c97dfe8d0eb5d86ae69f49e9be0f4e54e180",
+				"gateway_id": "ys_ec_ecpay_atm",
+				"attempt_generation": 2,
+				"attempt_nonce": "88a5f595bde72598ba7e3cde06b85df0",
+				"state": "submitted",
+				"started_at": 1798288062,
+				"expires_at": 1798288242,
+				"submitted_at": 1798288062,
+				"payable_handoff": {
+					"nonce": "20b5961491309f69600f2f40d3c0a6c9",
+					"operation_key": "4014fc8b7fc590730a77de1358b0c97dfe8d0eb5d86ae69f49e9be0f4e54e180",
+					"claimed_at": 1798288062,
+					"kind": "provider"
+				}
+			},
+			"checkout_gateway_id": "ys_ec_ecpay_atm",
+			"checkout_total_minor": 50000,
+			"_ys_payment_refs": [
+				{
+					"index": 1,
+					"number": "EC261226026",
+					"provider": "ecpay",
+					"operation_key": "f52de1cb4acc2ebdee4a52c4132a6740b56683fad39bc2a45ecb8f3cc684d6ab"
+				},
+				{
+					"index": 2,
+					"number": "EC261226026S1",
+					"provider": "ecpay",
+					"operation_key": "4014fc8b7fc590730a77de1358b0c97dfe8d0eb5d86ae69f49e9be0f4e54e180"
+				}
+			],
+			"_ys_payment_ref_seq": 2,
+			"_ys_payment_settlement": {
+				"schema": 1,
+				"blocked_payment": {
+					"a89636405c7d3d3c9c672b1281b4e7ed8561d5c3112973645913960bf765aa7b": {
+						"reason": "stale_attempt",
+						"trade_no": "26122620288008505",
+						"mer_trade_no": "EC261226026",
+						"amount": "500.00",
+						"detected_at": 1798288049,
+						"currency": "TWD",
+						"gateway_id": "ys_ec_ecpay_atm",
+						"earlier": true,
+						"handled_at": 1798288049,
+						"reopened_original": {
+							"paid_at": "2026-12-26 12:27:05",
+							"refunded": "0.00",
+							"trades": [
+								"26122620288008505"
+							],
+							"mers": [
+								"EC261226026"
+							],
+							"sessions": [],
+							"column": "26122620288008505",
+							"print": "30d0b9f6cd11e808388717d0b6b9e74addf10bd94748757fb66df26812bcd7de"
+						}
+					}
+				},
+				"notices": {
+					"blocked_payment": {
+						"a89636405c7d3d3c9c672b1281b4e7ed8561d5c3112973645913960bf765aa7b": 1798288049
+					}
+				}
+			},
+			"ys_payment_attempt_history": [
+				{
+					"attempt": {
+						"id": "EC261226026",
+						"generation": 1,
+						"nonce": "e2ab03733c2cf15558494655ce0fb79a",
+						"provider": "ecpay",
+						"gateway_id": "ys_ec_ecpay_atm",
+						"started_at": "2026-12-26 12:26:58"
+					},
+					"fields": {
+						"trade_no": "26122620288008505",
+						"mer_trade_no": "EC261226026",
+						"gateway_trade_no": "26122620288008505",
+						"payment_type": "atm",
+						"trade_status": "1",
+						"response_code": "1",
+						"response_message": "交易成功",
+						"paid_amount": 500,
+						"installment_period": 0,
+						"first_amt": 0,
+						"each_amt": 0,
+						"ecpay_merchant_trade_no": "EC261226026",
+						"ecpay_operation_key": "f52de1cb4acc2ebdee4a52c4132a6740b56683fad39bc2a45ecb8f3cc684d6ab",
+						"ecpay_charged_amount": 500,
+						"ecpay_environment": "stage",
+						"ecpay_merchant_id": "3002607",
+						"payment_provider": "ecpay",
+						"payment_method": "ys_ec_ecpay_atm",
+						"ecpay_payment_type": "ATM_LAND"
+					},
+					"retired_at": "2026-12-26 12:27:42"
+				}
+			],
+			"ys_payment_attempt": {
+				"id": "EC261226026S1",
+				"generation": 2,
+				"nonce": "88a5f595bde72598ba7e3cde06b85df0",
+				"provider": "ecpay",
+				"gateway_id": "ys_ec_ecpay_atm",
+				"started_at": "2026-12-26 12:27:42"
+			},
+			"mer_trade_no": "EC261226026S1",
+			"ecpay_merchant_trade_no": "EC261226026S1",
+			"ecpay_operation_key": "4014fc8b7fc590730a77de1358b0c97dfe8d0eb5d86ae69f49e9be0f4e54e180",
+			"payment_provider": "ecpay",
+			"payment_method": "ys_ec_ecpay_atm",
+			"ecpay_charged_amount": 500,
+			"ecpay_environment": "stage",
+			"ecpay_merchant_id": "3002607"
+		}
+	},
+	"used_reissued": {
+		"id": 80,
+		"status": "offline_payment",
+		"gateway_id": "ys_ec_ecpay_atm",
+		"payment_method": "ys_ec_ecpay_atm",
+		"gateway_trade_no": "",
+		"total": "500",
+		"currency": "TWD",
+		"payment_detail": {
+			"ys_payment_dispatch": {
+				"token": "63f3c4738a551bf02979746d6aab4333",
+				"operation_key": "4014fc8b7fc590730a77de1358b0c97dfe8d0eb5d86ae69f49e9be0f4e54e180",
+				"gateway_id": "ys_ec_ecpay_atm",
+				"attempt_generation": 2,
+				"attempt_nonce": "88a5f595bde72598ba7e3cde06b85df0",
+				"state": "submitted",
+				"started_at": 1798288062,
+				"expires_at": 1798288242,
+				"submitted_at": 1798288062,
+				"payable_handoff": {
+					"nonce": "20b5961491309f69600f2f40d3c0a6c9",
+					"operation_key": "4014fc8b7fc590730a77de1358b0c97dfe8d0eb5d86ae69f49e9be0f4e54e180",
+					"claimed_at": 1798288062,
+					"kind": "provider"
+				}
+			},
+			"checkout_gateway_id": "ys_ec_ecpay_atm",
+			"checkout_total_minor": 50000,
+			"_ys_payment_refs": [
+				{
+					"index": 1,
+					"number": "EC261226026",
+					"provider": "ecpay",
+					"operation_key": "f52de1cb4acc2ebdee4a52c4132a6740b56683fad39bc2a45ecb8f3cc684d6ab"
+				},
+				{
+					"index": 2,
+					"number": "EC261226026S1",
+					"provider": "ecpay",
+					"operation_key": "4014fc8b7fc590730a77de1358b0c97dfe8d0eb5d86ae69f49e9be0f4e54e180"
+				}
+			],
+			"_ys_payment_ref_seq": 2,
+			"_ys_payment_settlement": {
+				"schema": 1,
+				"blocked_payment": {
+					"a89636405c7d3d3c9c672b1281b4e7ed8561d5c3112973645913960bf765aa7b": {
+						"reason": "stale_attempt",
+						"trade_no": "26122620288008505",
+						"mer_trade_no": "EC261226026",
+						"amount": "500.00",
+						"detected_at": 1798288049,
+						"currency": "TWD",
+						"gateway_id": "ys_ec_ecpay_atm",
+						"earlier": true,
+						"handled_at": 1798288049,
+						"reopened_original": {
+							"paid_at": "2026-12-26 12:27:05",
+							"refunded": "0.00",
+							"trades": [
+								"26122620288008505"
+							],
+							"mers": [
+								"EC261226026"
+							],
+							"sessions": [],
+							"column": "26122620288008505",
+							"print": "30d0b9f6cd11e808388717d0b6b9e74addf10bd94748757fb66df26812bcd7de"
+						}
+					}
+				},
+				"notices": {
+					"blocked_payment": {
+						"a89636405c7d3d3c9c672b1281b4e7ed8561d5c3112973645913960bf765aa7b": 1798288049
+					}
+				}
+			},
+			"ys_payment_attempt_history": [
+				{
+					"attempt": {
+						"id": "EC261226026",
+						"generation": 1,
+						"nonce": "e2ab03733c2cf15558494655ce0fb79a",
+						"provider": "ecpay",
+						"gateway_id": "ys_ec_ecpay_atm",
+						"started_at": "2026-12-26 12:26:58"
+					},
+					"fields": {
+						"trade_no": "26122620288008505",
+						"mer_trade_no": "EC261226026",
+						"gateway_trade_no": "26122620288008505",
+						"payment_type": "atm",
+						"trade_status": "1",
+						"response_code": "1",
+						"response_message": "交易成功",
+						"paid_amount": 500,
+						"installment_period": 0,
+						"first_amt": 0,
+						"each_amt": 0,
+						"ecpay_merchant_trade_no": "EC261226026",
+						"ecpay_operation_key": "f52de1cb4acc2ebdee4a52c4132a6740b56683fad39bc2a45ecb8f3cc684d6ab",
+						"ecpay_charged_amount": 500,
+						"ecpay_environment": "stage",
+						"ecpay_merchant_id": "3002607",
+						"payment_provider": "ecpay",
+						"payment_method": "ys_ec_ecpay_atm",
+						"ecpay_payment_type": "ATM_LAND"
+					},
+					"retired_at": "2026-12-26 12:27:42"
+				}
+			],
+			"ys_payment_attempt": {
+				"id": "EC261226026S1",
+				"generation": 2,
+				"nonce": "88a5f595bde72598ba7e3cde06b85df0",
+				"provider": "ecpay",
+				"gateway_id": "ys_ec_ecpay_atm",
+				"started_at": "2026-12-26 12:27:42"
+			},
+			"mer_trade_no": "EC261226026S1",
+			"ecpay_merchant_trade_no": "EC261226026S1",
+			"ecpay_operation_key": "4014fc8b7fc590730a77de1358b0c97dfe8d0eb5d86ae69f49e9be0f4e54e180",
+			"payment_provider": "ecpay",
+			"payment_method": "ys_ec_ecpay_atm",
+			"ecpay_charged_amount": 500,
+			"ecpay_environment": "stage",
+			"ecpay_merchant_id": "3002607",
+			"ecpay_payment_type": "ATM_LAND",
+			"payment_type": "atm",
+			"trade_status": "2",
+			"trade_no": "26122620288008506",
+			"gateway_trade_no": "26122620288008506",
+			"pay_no": "9103522175887999",
+			"bank_type": "005",
+			"expire_date": "2026/12/29",
+			"installment_period": 0,
+			"first_amt": 0,
+			"each_amt": 0,
+			"response_code": "2",
+			"response_message": "Get VirtualAccount Succeeded",
+			"paid_amount": 0
+		}
+	},
+	"direct": {
+		"id": 82,
+		"status": "offline_payment",
+		"gateway_id": "ys_ec_ecpay_atm",
+		"payment_method": "ys_ec_ecpay_atm",
+		"gateway_trade_no": "26122620291584331",
+		"total": "500",
+		"currency": "TWD",
+		"payment_detail": {
+			"ys_payment_attempt": {
+				"id": "EC261226028",
+				"generation": 1,
+				"nonce": "3e1676fcd994b2c48f8aa67a10e4c30c",
+				"provider": "ecpay",
+				"gateway_id": "ys_ec_ecpay_atm",
+				"started_at": "2026-12-26 13:27:17"
+			},
+			"ys_payment_dispatch": {
+				"token": "042ef00df008da9a5c53efa01127fd1a",
+				"operation_key": "ad824fd1376019ed70152d8dd7dd2c2b41baf4a6fd028190f4a15f55321691cc",
+				"gateway_id": "ys_ec_ecpay_atm",
+				"attempt_generation": 1,
+				"attempt_nonce": "3e1676fcd994b2c48f8aa67a10e4c30c",
+				"state": "terminal",
+				"started_at": 1798291637,
+				"expires_at": 1798291817,
+				"submitted_at": 1798291637,
+				"payable_handoff": {
+					"nonce": "22c32126b79523c26b7e20e99e6b0617",
+					"operation_key": "ad824fd1376019ed70152d8dd7dd2c2b41baf4a6fd028190f4a15f55321691cc",
+					"claimed_at": 1798291637,
+					"kind": "provider"
+				},
+				"result": "success",
+				"ended_at": 1798291640,
+				"resolved_by": "lifecycle"
+			},
+			"checkout_gateway_id": "ys_ec_ecpay_atm",
+			"checkout_total_minor": 50000,
+			"_ys_payment_refs": [
+				{
+					"index": 1,
+					"number": "EC261226028",
+					"provider": "ecpay",
+					"operation_key": "ad824fd1376019ed70152d8dd7dd2c2b41baf4a6fd028190f4a15f55321691cc"
+				}
+			],
+			"_ys_payment_ref_seq": 1,
+			"mer_trade_no": "EC261226028",
+			"ecpay_merchant_trade_no": "EC261226028",
+			"ecpay_operation_key": "ad824fd1376019ed70152d8dd7dd2c2b41baf4a6fd028190f4a15f55321691cc",
+			"payment_provider": "ecpay",
+			"payment_method": "ys_ec_ecpay_atm",
+			"ecpay_charged_amount": 500,
+			"ecpay_environment": "stage",
+			"ecpay_merchant_id": "3002607",
+			"ecpay_payment_type": "ATM_LAND",
+			"payment_type": "atm",
+			"trade_status": "1",
+			"trade_no": "26122620291584331",
+			"gateway_trade_no": "26122620291584331",
+			"pay_no": "9103522175887271",
+			"bank_type": "005",
+			"expire_date": "2026/12/29",
+			"installment_period": 0,
+			"first_amt": 0,
+			"each_amt": 0,
+			"response_code": "1",
+			"response_message": "交易成功",
+			"paid_amount": 500
+		}
+	},
+	"manual": {
+		"id": 81,
+		"status": "offline_payment",
+		"gateway_id": "ys_ec_ecpay_atm",
+		"payment_method": "ys_ec_ecpay_atm",
+		"gateway_trade_no": null,
+		"total": "500",
+		"currency": "TWD",
+		"payment_detail": {
+			"ys_payment_attempt": {
+				"id": "EC261226027",
+				"generation": 1,
+				"nonce": "0d0f734d12b3e9e66d2fa3b538f961d9",
+				"provider": "ecpay",
+				"gateway_id": "ys_ec_ecpay_atm",
+				"started_at": "2026-12-26 13:26:41"
+			},
+			"ys_payment_dispatch": {
+				"token": "98915b56dcc726cd0ed6f2a74adc0663",
+				"operation_key": "eeae35fc8517f21d097275788dea46fc521461a1c63b952fdc25443b899bc232",
+				"gateway_id": "ys_ec_ecpay_atm",
+				"attempt_generation": 1,
+				"attempt_nonce": "0d0f734d12b3e9e66d2fa3b538f961d9",
+				"state": "terminal",
+				"started_at": 1798291601,
+				"expires_at": 1798291781,
+				"submitted_at": 1798291601,
+				"payable_handoff": {
+					"nonce": "a08939650d4e510922645f61fe3a9a4e",
+					"operation_key": "eeae35fc8517f21d097275788dea46fc521461a1c63b952fdc25443b899bc232",
+					"claimed_at": 1798291601,
+					"kind": "provider"
+				},
+				"result": "success",
+				"ended_at": 1798291606,
+				"resolved_by": "lifecycle"
+			},
+			"checkout_gateway_id": "ys_ec_ecpay_atm",
+			"checkout_total_minor": 50000,
+			"_ys_payment_refs": [
+				{
+					"index": 1,
+					"number": "EC261226027",
+					"provider": "ecpay",
+					"operation_key": "eeae35fc8517f21d097275788dea46fc521461a1c63b952fdc25443b899bc232"
+				}
+			],
+			"_ys_payment_ref_seq": 1,
+			"mer_trade_no": "EC261226027",
+			"ecpay_merchant_trade_no": "EC261226027",
+			"ecpay_operation_key": "eeae35fc8517f21d097275788dea46fc521461a1c63b952fdc25443b899bc232",
+			"payment_provider": "ecpay",
+			"payment_method": "ys_ec_ecpay_atm",
+			"ecpay_charged_amount": 500,
+			"ecpay_environment": "stage",
+			"ecpay_merchant_id": "3002607",
+			"ecpay_payment_type": "ATM_LAND",
+			"payment_type": "manual",
+			"trade_status": "manual_collection",
+			"trade_no": "26122620291584330",
+			"gateway_trade_no": "26122620291584330",
+			"pay_no": "9103522175887271",
+			"bank_type": "005",
+			"expire_date": "2026/12/29",
+			"installment_period": 0,
+			"first_amt": 0,
+			"each_amt": 0,
+			"response_code": "2",
+			"response_message": "Get VirtualAccount Succeeded",
+			"paid_amount": 500,
+			"_ys_payment_settlement": {
+				"schema": 1,
+				"blocked_payment": {
+					"d6830c8dd235cc2806e04926be7af598a06ef7bdffa92b4095a0549ccabba26c": {
+						"reason": "stale_attempt",
+						"trade_no": "",
+						"mer_trade_no": "",
+						"amount": "500.00",
+						"detected_at": 1798291624,
+						"currency": "TWD",
+						"gateway_id": "ys_ec_ecpay_atm",
+						"earlier": true,
+						"handled_at": 1798291624,
+						"reopened_original": {
+							"paid_at": "2026-12-26 13:26:46",
+							"refunded": "0.00",
+							"trades": [],
+							"mers": [],
+							"sessions": [],
+							"column": "",
+							"print": "11967afd9e1852b5855f197c1975c8f34ed8988f009b27056c0eb55d96a8fdc7"
+						}
+					}
+				}
+			}
+		}
+	},
+	"open_used": {
+		"id": 88,
+		"status": "offline_payment",
+		"gateway_id": "ys_ec_ecpay_cvs",
+		"payment_method": "ys_ec_ecpay_cvs",
+		"gateway_trade_no": "26122620293266310",
+		"total": "500",
+		"currency": "TWD",
+		"payment_detail": {
+			"ys_payment_dispatch": {
+				"token": "a0701892c0f4c2754a6e23dfb7bdaebf",
+				"operation_key": "6e9f1034e080c3f34c5d94a240d42b7890a974d58c4ae2be970d6d8d12ef2a25",
+				"gateway_id": "ys_ec_ecpay_cvs",
+				"attempt_generation": 2,
+				"attempt_nonce": "65b206b6733e2f0ac7c66080b7247511",
+				"state": "terminal",
+				"started_at": 1798293280,
+				"expires_at": 1798293460,
+				"submitted_at": 1798293280,
+				"payable_handoff": {
+					"nonce": "26efae3b61407c9ab77babaddbdb692f",
+					"operation_key": "6e9f1034e080c3f34c5d94a240d42b7890a974d58c4ae2be970d6d8d12ef2a25",
+					"claimed_at": 1798293280,
+					"kind": "provider"
+				},
+				"result": "success",
+				"ended_at": 1798293282,
+				"resolved_by": "lifecycle"
+			},
+			"checkout_gateway_id": "ys_ec_ecpay_cvs",
+			"checkout_total_minor": 50000,
+			"_ys_payment_refs": [
+				{
+					"index": 1,
+					"number": "EC261226034",
+					"provider": "ecpay",
+					"operation_key": "0d62b40455fde439cb4a0e1845fc393d6cfd684cbf430753e8f6c49d44e714a5"
+				},
+				{
+					"index": 2,
+					"number": "EC261226034S1",
+					"provider": "ecpay",
+					"operation_key": "6e9f1034e080c3f34c5d94a240d42b7890a974d58c4ae2be970d6d8d12ef2a25"
+				}
+			],
+			"_ys_payment_ref_seq": 2,
+			"ys_payment_attempt_history": [
+				{
+					"attempt": {
+						"id": "EC261226034",
+						"generation": 1,
+						"nonce": "12daa0cdf88b2eaa9ce8737217a4d886",
+						"provider": "ecpay",
+						"gateway_id": "ys_ec_ecpay_atm",
+						"started_at": "2026-12-26 13:54:35"
+					},
+					"fields": {
+						"trade_no": "26122620293266309",
+						"mer_trade_no": "EC261226034",
+						"gateway_trade_no": "26122620293266309",
+						"payment_type": "atm",
+						"trade_status": "2",
+						"response_code": "2",
+						"response_message": "Get VirtualAccount Succeeded",
+						"paid_amount": 0,
+						"installment_period": 0,
+						"first_amt": 0,
+						"each_amt": 0,
+						"ecpay_merchant_trade_no": "EC261226034",
+						"ecpay_operation_key": "0d62b40455fde439cb4a0e1845fc393d6cfd684cbf430753e8f6c49d44e714a5",
+						"ecpay_charged_amount": 500,
+						"ecpay_environment": "stage",
+						"ecpay_merchant_id": "3002607",
+						"payment_provider": "ecpay",
+						"payment_method": "ys_ec_ecpay_atm",
+						"ecpay_payment_type": "ATM_LAND"
+					},
+					"retired_at": "2026-12-26 13:54:40"
+				}
+			],
+			"ys_payment_attempt": {
+				"id": "EC261226034S1",
+				"generation": 2,
+				"nonce": "65b206b6733e2f0ac7c66080b7247511",
+				"provider": "ecpay",
+				"gateway_id": "ys_ec_ecpay_cvs",
+				"started_at": "2026-12-26 13:54:40"
+			},
+			"_ys_ecpay_late_settlements": {
+				"schema": 1,
+				"entries": {
+					"36b63d8045895204db2cece967f8df031c33d52a2d1bc4fec8e1c5f1d7211e09": {
+						"schema": 1,
+						"order_id": 88,
+						"provider": "ecpay",
+						"gateway_id": "ys_ec_ecpay_atm",
+						"payment_family": "atm",
+						"mer_trade_no": "EC261226034",
+						"pay_no_digest": "5ff18cb16864b68ad41abcfe0f94ac0600ae4af9fa3cde550bb81deac0e4db83",
+						"expire_digest": "f262543b6e4d3e082ffdc18794f6554879f4225a1806e658b77828d9756043f8",
+						"bank_digest": "5a96acc64c72c5b2b890cf2855d036cacc054d61a360be4da12c1fa47dc0b480",
+						"amount": 500,
+						"currency": "TWD",
+						"merchant_digest": "4e9feecd768a6e2a8106de2e1bec7313cdd1ea4eacd9e4221b93b16dc6fa667d",
+						"environment": "stage",
+						"predecessor_generation": 1,
+						"predecessor_nonce_digest": "64db9a3ba588c6ed465d7fa22d7e5b19a1dfcb9591c9ca454699c355d4518170",
+						"predecessor_dispatch_digest": "c41ca775f5208528022f0d67a416eca4f85be10ff93d484ac70afa663d439e11",
+						"successor_generation": 2,
+						"successor_nonce_digest": "d2d641f98a7f6a56227e227b03996e24942b84f5f6b1a541cb866ea4ab2cedf5",
+						"successor_dispatch_digest": "c5aba3f0bd140b7fbc8b080a93613347552bb7c4e09a3f474387c5547d7e4fd5",
+						"successor_gateway_id": "ys_ec_ecpay_cvs",
+						"archived_at": "2026-12-26 13:54:40",
+						"state": "open",
+						"last_action": "",
+						"last_rtn_code": "",
+						"last_trade_no": "",
+						"last_trade_no_digest": "",
+						"last_callback_evidence_digest": "",
+						"last_callback_at": null,
+						"anomalies": [],
+						"claim_digest": "f226b8f03e1e97a5308f948a7023cdde68a6814709fe34cddc6fcc748702bdb8"
+					}
+				}
+			},
+			"_ys_retired_payment_codes": {
+				"36b63d8045895204db2cece967f8df031c33d52a2d1bc4fec8e1c5f1d7211e09": {
+					"tail": "87271",
+					"expires": "2026/12/29"
+				}
+			},
+			"mer_trade_no": "EC261226034S1",
+			"ecpay_merchant_trade_no": "EC261226034S1",
+			"ecpay_operation_key": "6e9f1034e080c3f34c5d94a240d42b7890a974d58c4ae2be970d6d8d12ef2a25",
+			"payment_provider": "ecpay",
+			"payment_method": "ys_ec_ecpay_cvs",
+			"ecpay_charged_amount": 500,
+			"ecpay_environment": "stage",
+			"ecpay_merchant_id": "3002607",
+			"ecpay_payment_type": "CVS_CVS",
+			"payment_type": "cvs_code",
+			"trade_status": "1",
+			"trade_no": "26122620293266310",
+			"gateway_trade_no": "26122620293266310",
+			"pay_no": "LLL26123456789",
+			"expire_date": "2027/01/02 20:00:00",
+			"installment_period": 0,
+			"first_amt": 0,
+			"each_amt": 0,
+			"response_code": "1",
+			"response_message": "交易成功",
+			"paid_amount": 500,
+			"_ys_payment_settlement": {
+				"schema": 1,
+				"blocked_payment": {
+					"ce7d274413c037c6103506531e030a8a6414ad1a621c4b1afb99595d3e1b9e0e": {
+						"reason": "stale_attempt",
+						"trade_no": "26122620293266310",
+						"mer_trade_no": "EC261226034S1",
+						"amount": "500.00",
+						"detected_at": 1798293298,
+						"currency": "TWD",
+						"gateway_id": "ys_ec_ecpay_cvs",
+						"earlier": true,
+						"handled_at": 1798293298,
+						"reopened_original": {
+							"paid_at": "2026-12-26 13:54:42",
+							"refunded": "0.00",
+							"trades": [
+								"26122620293266310"
+							],
+							"mers": [
+								"EC261226034S1"
+							],
+							"sessions": [],
+							"column": "26122620293266310",
+							"print": "c91644dba42d6b3bfd05d2b98a5f6c8b3a9f052fc6aa0cb2f93db43b6987c086"
+						}
+					}
+				},
+				"notices": {
+					"blocked_payment": {
+						"ce7d274413c037c6103506531e030a8a6414ad1a621c4b1afb99595d3e1b9e0e": 1798293298
+					}
+				}
+			}
+		}
+	},
+	"ledger_paid": {
+		"id": 89,
+		"status": "processing",
+		"gateway_id": "ys_ec_ecpay_atm",
+		"payment_method": "ys_ec_ecpay_atm",
+		"gateway_trade_no": "26122620293266311",
+		"total": "500",
+		"currency": "TWD",
+		"payment_detail": {
+			"ys_payment_dispatch": {
+				"token": "a5348f8409e21f89a5c684104e77c739",
+				"operation_key": "5bb66f3c4613c713cf0cb5fd47d799f4b9d5f9d5d8864269a223c388bc52b62b",
+				"gateway_id": "ys_ec_ecpay_atm",
+				"attempt_generation": 3,
+				"attempt_nonce": "43c88cd2d1ee6e1202a7bab3cdbb3e7f",
+				"state": "terminal",
+				"started_at": 1798293317,
+				"expires_at": 1798293497,
+				"result": "success",
+				"ended_at": 1798293317,
+				"resolved_by": "lifecycle"
+			},
+			"checkout_gateway_id": "ys_ec_ecpay_credit",
+			"checkout_total_minor": 50000,
+			"_ys_payment_refs": [
+				{
+					"index": 1,
+					"number": "EC261226035",
+					"provider": "ecpay",
+					"operation_key": "1fe6e484aedf049a75737bd9ea384ea7791a8c095b61ec478a7c8c4ad2fff19a"
+				},
+				{
+					"index": 2,
+					"number": "EC261226035S1",
+					"provider": "ecpay",
+					"operation_key": "0d83881ec0daecfa9e48a5edb559600ee1a834826ba2fd444fcb477c72f00a51"
+				}
+			],
+			"_ys_payment_ref_seq": 2,
+			"ys_payment_attempt_history": [
+				{
+					"attempt": {
+						"id": "EC261226035",
+						"generation": 1,
+						"nonce": "7c82ffa28c8b80773233da13cb3fffe5",
+						"provider": "ecpay",
+						"gateway_id": "ys_ec_ecpay_atm",
+						"started_at": "2026-12-26 13:55:10"
+					},
+					"fields": {
+						"trade_no": "26122620293266311",
+						"mer_trade_no": "EC261226035",
+						"gateway_trade_no": "26122620293266311",
+						"payment_type": "atm",
+						"trade_status": "2",
+						"response_code": "2",
+						"response_message": "Get VirtualAccount Succeeded",
+						"paid_amount": 0,
+						"installment_period": 0,
+						"first_amt": 0,
+						"each_amt": 0,
+						"ecpay_merchant_trade_no": "EC261226035",
+						"ecpay_operation_key": "1fe6e484aedf049a75737bd9ea384ea7791a8c095b61ec478a7c8c4ad2fff19a",
+						"ecpay_charged_amount": 500,
+						"ecpay_environment": "stage",
+						"ecpay_merchant_id": "3002607",
+						"payment_provider": "ecpay",
+						"payment_method": "ys_ec_ecpay_atm",
+						"ecpay_payment_type": "ATM_LAND"
+					},
+					"retired_at": "2026-12-26 13:55:15"
+				},
+				{
+					"attempt": {
+						"id": "EC261226035S1",
+						"generation": 2,
+						"nonce": "b11017099af9f0d5573ef826b631c99f",
+						"provider": "ecpay",
+						"gateway_id": "ys_ec_ecpay_credit",
+						"started_at": "2026-12-26 13:55:15"
+					},
+					"fields": {
+						"mer_trade_no": "EC261226035S1",
+						"ecpay_merchant_trade_no": "EC261226035S1",
+						"ecpay_operation_key": "0d83881ec0daecfa9e48a5edb559600ee1a834826ba2fd444fcb477c72f00a51",
+						"ecpay_charged_amount": 500,
+						"ecpay_environment": "stage",
+						"ecpay_merchant_id": "3002607",
+						"payment_provider": "ecpay",
+						"payment_method": "ys_ec_ecpay_credit"
+					},
+					"retired_at": "2026-12-26 13:55:17"
+				}
+			],
+			"_ys_ecpay_late_settlements": {
+				"schema": 1,
+				"entries": {
+					"b21ea550f7e24cda87dfcb0b484ecbca6d6307d2092e31fd720f1d85feb741de": {
+						"schema": 1,
+						"order_id": 89,
+						"provider": "ecpay",
+						"gateway_id": "ys_ec_ecpay_atm",
+						"payment_family": "atm",
+						"mer_trade_no": "EC261226035",
+						"pay_no_digest": "5ff18cb16864b68ad41abcfe0f94ac0600ae4af9fa3cde550bb81deac0e4db83",
+						"expire_digest": "f262543b6e4d3e082ffdc18794f6554879f4225a1806e658b77828d9756043f8",
+						"bank_digest": "5a96acc64c72c5b2b890cf2855d036cacc054d61a360be4da12c1fa47dc0b480",
+						"amount": 500,
+						"currency": "TWD",
+						"merchant_digest": "4e9feecd768a6e2a8106de2e1bec7313cdd1ea4eacd9e4221b93b16dc6fa667d",
+						"environment": "stage",
+						"predecessor_generation": 1,
+						"predecessor_nonce_digest": "0f7f944f138cfb921e9fd80eed7661d7512b6c69f70657371fefa0d0fcb34fc0",
+						"predecessor_dispatch_digest": "88551e56b00ddc33bbc14b60506c91048f014539309abe6b6b1148be2d342c8a",
+						"successor_generation": 2,
+						"successor_nonce_digest": "b68356ce38137a89f7022360c9d3b6f921b60b799e60fe51e1cb9dee795b8313",
+						"successor_dispatch_digest": "9443c2b2b69b574ca7d1446a1ec29533b733c094c0ae3ef9d87453d9fbe49b53",
+						"successor_gateway_id": "ys_ec_ecpay_credit",
+						"archived_at": "2026-12-26 13:55:15",
+						"state": "paid_manual",
+						"last_action": "success",
+						"last_rtn_code": "1",
+						"last_trade_no": "26122620293266311",
+						"last_trade_no_digest": "3a4ff8a23dc0ac8cf57316b1cdf45091a5fb95667197b598f54936654eb38608",
+						"last_callback_evidence_digest": "7f243a728295ad0301df95f6ee23afca33c021ac38b41b329a1511b433d509f4",
+						"last_callback_at": "2026-12-26 13:55:17",
+						"anomalies": [],
+						"claim_digest": "a259d2c6dffc075b5a277eb64cb33bdea1652ea2958b70b0207507e682aaa76e"
+					}
+				}
+			},
+			"_ys_retired_payment_codes": {
+				"b21ea550f7e24cda87dfcb0b484ecbca6d6307d2092e31fd720f1d85feb741de": {
+					"tail": "87271",
+					"expires": "2026/12/29"
+				}
+			},
+			"ys_payment_attempt": {
+				"id": "EC261226035",
+				"generation": 3,
+				"nonce": "43c88cd2d1ee6e1202a7bab3cdbb3e7f",
+				"provider": "ecpay",
+				"gateway_id": "ys_ec_ecpay_atm",
+				"started_at": "2026-12-26 13:55:17"
+			},
+			"ecpay_merchant_trade_no": "EC261226035",
+			"ecpay_charged_amount": 500,
+			"ecpay_environment": "stage",
+			"ecpay_merchant_id": "3002607",
+			"payment_provider": "ecpay",
+			"payment_method": "ys_ec_ecpay_atm",
+			"ecpay_payment_type": "ATM_LAND",
+			"_ys_retired_collection": {
+				"provider": "ecpay",
+				"reference": "EC261226035",
+				"trade_no": "26122620293266311",
+				"amount_minor": 50000
+			},
+			"payment_type": "atm",
+			"trade_status": "1",
+			"trade_no": "26122620293266311",
+			"mer_trade_no": "EC261226035",
+			"gateway_trade_no": "26122620293266311",
+			"installment_period": 0,
+			"first_amt": 0,
+			"each_amt": 0,
+			"response_code": "1",
+			"response_message": "交易成功",
+			"paid_amount": 500
+		}
+	},
+	"ledger_used": {
+		"id": 89,
+		"status": "offline_payment",
+		"gateway_id": "ys_ec_ecpay_atm",
+		"payment_method": "ys_ec_ecpay_atm",
+		"gateway_trade_no": "26122620293266311",
+		"total": "500",
+		"currency": "TWD",
+		"payment_detail": {
+			"ys_payment_dispatch": {
+				"token": "a5348f8409e21f89a5c684104e77c739",
+				"operation_key": "5bb66f3c4613c713cf0cb5fd47d799f4b9d5f9d5d8864269a223c388bc52b62b",
+				"gateway_id": "ys_ec_ecpay_atm",
+				"attempt_generation": 3,
+				"attempt_nonce": "43c88cd2d1ee6e1202a7bab3cdbb3e7f",
+				"state": "terminal",
+				"started_at": 1798293317,
+				"expires_at": 1798293497,
+				"result": "success",
+				"ended_at": 1798293317,
+				"resolved_by": "lifecycle"
+			},
+			"checkout_gateway_id": "ys_ec_ecpay_credit",
+			"checkout_total_minor": 50000,
+			"_ys_payment_refs": [
+				{
+					"index": 1,
+					"number": "EC261226035",
+					"provider": "ecpay",
+					"operation_key": "1fe6e484aedf049a75737bd9ea384ea7791a8c095b61ec478a7c8c4ad2fff19a"
+				},
+				{
+					"index": 2,
+					"number": "EC261226035S1",
+					"provider": "ecpay",
+					"operation_key": "0d83881ec0daecfa9e48a5edb559600ee1a834826ba2fd444fcb477c72f00a51"
+				}
+			],
+			"_ys_payment_ref_seq": 2,
+			"ys_payment_attempt_history": [
+				{
+					"attempt": {
+						"id": "EC261226035",
+						"generation": 1,
+						"nonce": "7c82ffa28c8b80773233da13cb3fffe5",
+						"provider": "ecpay",
+						"gateway_id": "ys_ec_ecpay_atm",
+						"started_at": "2026-12-26 13:55:10"
+					},
+					"fields": {
+						"trade_no": "26122620293266311",
+						"mer_trade_no": "EC261226035",
+						"gateway_trade_no": "26122620293266311",
+						"payment_type": "atm",
+						"trade_status": "2",
+						"response_code": "2",
+						"response_message": "Get VirtualAccount Succeeded",
+						"paid_amount": 0,
+						"installment_period": 0,
+						"first_amt": 0,
+						"each_amt": 0,
+						"ecpay_merchant_trade_no": "EC261226035",
+						"ecpay_operation_key": "1fe6e484aedf049a75737bd9ea384ea7791a8c095b61ec478a7c8c4ad2fff19a",
+						"ecpay_charged_amount": 500,
+						"ecpay_environment": "stage",
+						"ecpay_merchant_id": "3002607",
+						"payment_provider": "ecpay",
+						"payment_method": "ys_ec_ecpay_atm",
+						"ecpay_payment_type": "ATM_LAND"
+					},
+					"retired_at": "2026-12-26 13:55:15"
+				},
+				{
+					"attempt": {
+						"id": "EC261226035S1",
+						"generation": 2,
+						"nonce": "b11017099af9f0d5573ef826b631c99f",
+						"provider": "ecpay",
+						"gateway_id": "ys_ec_ecpay_credit",
+						"started_at": "2026-12-26 13:55:15"
+					},
+					"fields": {
+						"mer_trade_no": "EC261226035S1",
+						"ecpay_merchant_trade_no": "EC261226035S1",
+						"ecpay_operation_key": "0d83881ec0daecfa9e48a5edb559600ee1a834826ba2fd444fcb477c72f00a51",
+						"ecpay_charged_amount": 500,
+						"ecpay_environment": "stage",
+						"ecpay_merchant_id": "3002607",
+						"payment_provider": "ecpay",
+						"payment_method": "ys_ec_ecpay_credit"
+					},
+					"retired_at": "2026-12-26 13:55:17"
+				}
+			],
+			"_ys_ecpay_late_settlements": {
+				"schema": 1,
+				"entries": {
+					"b21ea550f7e24cda87dfcb0b484ecbca6d6307d2092e31fd720f1d85feb741de": {
+						"schema": 1,
+						"order_id": 89,
+						"provider": "ecpay",
+						"gateway_id": "ys_ec_ecpay_atm",
+						"payment_family": "atm",
+						"mer_trade_no": "EC261226035",
+						"pay_no_digest": "5ff18cb16864b68ad41abcfe0f94ac0600ae4af9fa3cde550bb81deac0e4db83",
+						"expire_digest": "f262543b6e4d3e082ffdc18794f6554879f4225a1806e658b77828d9756043f8",
+						"bank_digest": "5a96acc64c72c5b2b890cf2855d036cacc054d61a360be4da12c1fa47dc0b480",
+						"amount": 500,
+						"currency": "TWD",
+						"merchant_digest": "4e9feecd768a6e2a8106de2e1bec7313cdd1ea4eacd9e4221b93b16dc6fa667d",
+						"environment": "stage",
+						"predecessor_generation": 1,
+						"predecessor_nonce_digest": "0f7f944f138cfb921e9fd80eed7661d7512b6c69f70657371fefa0d0fcb34fc0",
+						"predecessor_dispatch_digest": "88551e56b00ddc33bbc14b60506c91048f014539309abe6b6b1148be2d342c8a",
+						"successor_generation": 2,
+						"successor_nonce_digest": "b68356ce38137a89f7022360c9d3b6f921b60b799e60fe51e1cb9dee795b8313",
+						"successor_dispatch_digest": "9443c2b2b69b574ca7d1446a1ec29533b733c094c0ae3ef9d87453d9fbe49b53",
+						"successor_gateway_id": "ys_ec_ecpay_credit",
+						"archived_at": "2026-12-26 13:55:15",
+						"state": "paid_manual",
+						"last_action": "success",
+						"last_rtn_code": "1",
+						"last_trade_no": "26122620293266311",
+						"last_trade_no_digest": "3a4ff8a23dc0ac8cf57316b1cdf45091a5fb95667197b598f54936654eb38608",
+						"last_callback_evidence_digest": "7f243a728295ad0301df95f6ee23afca33c021ac38b41b329a1511b433d509f4",
+						"last_callback_at": "2026-12-26 13:55:17",
+						"anomalies": [],
+						"claim_digest": "a259d2c6dffc075b5a277eb64cb33bdea1652ea2958b70b0207507e682aaa76e"
+					}
+				}
+			},
+			"_ys_retired_payment_codes": {
+				"b21ea550f7e24cda87dfcb0b484ecbca6d6307d2092e31fd720f1d85feb741de": {
+					"tail": "87271",
+					"expires": "2026/12/29"
+				}
+			},
+			"ys_payment_attempt": {
+				"id": "EC261226035",
+				"generation": 3,
+				"nonce": "43c88cd2d1ee6e1202a7bab3cdbb3e7f",
+				"provider": "ecpay",
+				"gateway_id": "ys_ec_ecpay_atm",
+				"started_at": "2026-12-26 13:55:17"
+			},
+			"ecpay_merchant_trade_no": "EC261226035",
+			"ecpay_charged_amount": 500,
+			"ecpay_environment": "stage",
+			"ecpay_merchant_id": "3002607",
+			"payment_provider": "ecpay",
+			"payment_method": "ys_ec_ecpay_atm",
+			"ecpay_payment_type": "ATM_LAND",
+			"_ys_retired_collection": {
+				"provider": "ecpay",
+				"reference": "EC261226035",
+				"trade_no": "26122620293266311",
+				"amount_minor": 50000
+			},
+			"payment_type": "atm",
+			"trade_status": "1",
+			"trade_no": "26122620293266311",
+			"mer_trade_no": "EC261226035",
+			"gateway_trade_no": "26122620293266311",
+			"installment_period": 0,
+			"first_amt": 0,
+			"each_amt": 0,
+			"response_code": "1",
+			"response_message": "交易成功",
+			"paid_amount": 500,
+			"_ys_payment_settlement": {
+				"schema": 1,
+				"blocked_payment": {
+					"08a4968b5fe396d69d3f1c40cd66adeda2f42ab21135a4e5189f07bfb9d89f7d": {
+						"reason": "stale_attempt",
+						"trade_no": "26122620293266311",
+						"mer_trade_no": "EC261226035",
+						"amount": "500.00",
+						"detected_at": 1798293330,
+						"currency": "TWD",
+						"gateway_id": "ys_ec_ecpay_atm",
+						"earlier": true,
+						"handled_at": 1798293330,
+						"reopened_original": {
+							"paid_at": "2026-12-26 13:55:17",
+							"refunded": "0.00",
+							"trades": [
+								"26122620293266311"
+							],
+							"mers": [
+								"EC261226035"
+							],
+							"sessions": [],
+							"column": "26122620293266311",
+							"print": "f2023a842046c7f751b50a4a296f220e6390f26a67d1d339961ada6666250404"
+						}
+					}
+				},
+				"notices": {
+					"blocked_payment": {
+						"08a4968b5fe396d69d3f1c40cd66adeda2f42ab21135a4e5189f07bfb9d89f7d": 1798293330
+					}
+				}
+			}
+		}
+	}
+}

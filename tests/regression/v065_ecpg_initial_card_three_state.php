@@ -227,6 +227,8 @@ namespace YangSheep\YSCartEcpay\Support {
 
 namespace YangSheep\YSCartEcpay\Payment {
 	final class EcpayPaymentAttempt {
+		/** 測試裡的訂單都沒有店家處理過的付款；真的那一支由 v124、v125 檢查。 */
+		public static function payment_handled_by_store( array $detail, mixed $trade_no, string $merchant_trade_no ): bool { return false; }
 		public const ACTION_SUCCESS = 'success';
 		public const ACTION_FAILURE = 'failure';
 		public static function identity_is_discoverable( array $detail, string $mtn ): bool { return hash_equals( (string) ( $detail['ecpay_merchant_trade_no'] ?? '' ), $mtn ); }

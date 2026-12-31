@@ -1,0 +1,72 @@
+{
+ "home": {
+  "order_id": 91,
+  "total": "0.00",
+  "items": [
+   {
+    "id": "92",
+    "order_id": "91",
+    "product_id": "1",
+    "quantity": "2",
+    "unit_price": "500.00",
+    "sale_unit_price": null,
+    "line_total": "1000.00",
+    "discount_apportioned": "0.00",
+    "coupon_apportioned": "1000.00",
+    "tier_apportioned": "0.00",
+    "credit_apportioned": "0.00"
+   },
+   {
+    "id": "93",
+    "order_id": "91",
+    "product_id": "2",
+    "quantity": "1",
+    "unit_price": "650.00",
+    "sale_unit_price": null,
+    "line_total": "650.00",
+    "discount_apportioned": "0.00",
+    "coupon_apportioned": "650.00",
+    "tier_apportioned": "0.00",
+    "credit_apportioned": "0.00"
+   }
+  ]
+ },
+ "over_max": {
+  "order_id": 92,
+  "total": "0.00",
+  "items": [
+   {
+    "id": "94",
+    "order_id": "92",
+    "product_id": "3",
+    "quantity": "1",
+    "unit_price": "25000.00",
+    "sale_unit_price": null,
+    "line_total": "25000.00",
+    "discount_apportioned": "0.00",
+    "coupon_apportioned": "25000.00",
+    "tier_apportioned": "0.00",
+    "credit_apportioned": "0.00"
+   }
+  ]
+ },
+ "paid": {
+  "order_id": 93,
+  "total": "500.00",
+  "items": [
+   {
+    "id": "95",
+    "order_id": "93",
+    "product_id": "1",
+    "quantity": "1",
+    "unit_price": "500.00",
+    "sale_unit_price": null,
+    "line_total": "500.00",
+    "discount_apportioned": "0.00",
+    "coupon_apportioned": "0.00",
+    "tier_apportioned": "0.00",
+    "credit_apportioned": "0.00"
+   }
+  ]
+ }
+}

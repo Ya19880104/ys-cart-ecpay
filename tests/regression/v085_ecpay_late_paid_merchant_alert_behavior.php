@@ -73,12 +73,24 @@ namespace YangSheep\Ecommerce\Services\Payment {
 		public static int $calls = 0;
 		/** 核心生命週期的拒絕分支是否自己通知（核心 694 YSPaymentLifecycleService.php:559-561）；false＝公開入口在、生命週期沒通知。 */
 		public static bool $core_notifies = true;
+		/** 核心 3.0.7：續約單對不出是哪一期（unverified）或金額不符（amount_mismatch），記成擋下的款，備註與店家信由那一份帶出。'mer'＝同一筆先前只知道商店訂單編號，鍵由它算。 */
+		public static ?string $blocks = null; public static bool $blocked_mail = true; public static bool $blocked_by_mer = false;
 		public static function mark_paid( int $id, mixed $dto, string $source, callable $guard, array $options = [] ): array {
 			++self::$calls;
 			$GLOBALS['v085_events'][] = 'mark_paid';
 			$row = \YangSheep\Ecommerce\Models\YSOrder::find( $id );
 			if ( ! is_object( $row ) || ! $guard( YSPaymentDetailStore::read( $id ) ?? [], $row ) ) {
 				return [ 'success' => false, 'retryable' => false, 'outcome' => 'stale' ];
+			}
+			if ( null !== self::$blocks ) {
+				$trade = (string) ( $options['columns']['gateway_trade_no'] ?? '' ); $d = YSPaymentDetailStore::read( $id ); $key = hash( 'sha256', 'blocked|' . ( self::$blocked_by_mer ? $d['mer_trade_no'] : $trade ) );
+				if ( ! isset( $d['_ys_payment_settlement']['blocked_payment'][$key] ) ) {
+					$d['_ys_payment_settlement']['blocked_payment'][$key] = [ 'reason' => self::$blocks, 'trade_no' => $trade, 'mer_trade_no' => $d['mer_trade_no'], 'amount' => '1290.00', 'detected_at' => 1796385600, 'currency' => 'TWD' ];
+					$d['notes'][] = [ 'note' => 'CORE: 沒有收進訂單', 'type' => 'warning', 'time' => '2026-12-04 12:00:00' ];
+					if ( self::$blocked_mail ) { $d['_ys_payment_settlement']['notices']['blocked_payment'][$key] = 1796385600; }
+					$row->payment_detail = json_encode( $d );
+				}
+				return [ 'success' => false, 'retryable' => false, 'from' => $row->status, 'outcome' => 'rejected' ];
 			}
 			if ( self::$core_notifies && 'public' === $GLOBALS['v085_mode'] && in_array( $row->status, YSPaymentSettlementPolicy::CLOSED_UNPAID_STATUSES, true ) ) {
 				YSPaymentSettlementPolicy::core_lifecycle_notify( $id, (string) ( $options['columns']['gateway_trade_no'] ?? '' ) );
@@ -196,6 +208,8 @@ namespace YangSheep\YSCartEcpay\Ecpg {
 namespace YangSheep\YSCartEcpay\Payment {
 	final class EcpayPaymentClient { public static int $queries = 0; public function query_trade( string $mtn ): array { ++self::$queries; return [ 'success' => false ]; } }
 	final class EcpayPaymentAttempt {
+		/** 測試裡的訂單都沒有店家處理過的付款；真的那一支由 v124、v125 檢查。 */
+		public static function payment_handled_by_store( array $detail, mixed $trade_no, string $merchant_trade_no ): bool { return false; }
 		public const ACTION_SUCCESS = 'success'; public const ACTION_FAILURE = 'failure'; public const ACTION_PAYMENT_INFO = 'payment_info';
 		public const LATE_CALLBACK_NOT_LATE = 'not_late'; public const LATE_CALLBACK_RETRY = 'retry'; public const LATE_CALLBACK_REJECTED = 'rejected'; public const LATE_CALLBACK_PERSISTED = 'persisted'; public const LATE_CALLBACK_ANOMALY_PERSISTED = 'anomaly_persisted';
 		public const LATE_SETTLEMENT_KEY = '_ys_ecpay_late_settlements'; public const LATE_STATE_PAID_MANUAL = 'paid_manual';
@@ -263,7 +277,7 @@ namespace {
 			'payment_detail' => json_encode( $detail + [ 'mer_trade_no' => 'YS85TABC', 'ecpay_charged_amount' => 1290, 'claim' => 'original', 'foreign' => [ 'keep' => true ] ] ) ] ];
 		Store::$fail = Store::$race_status = false; Store::$race_marker_amount = null;
 		Policy::$calls = 0; Policy::$plugin_calls = 0; Policy::$mode = 'ok'; Policy::$facts = [];
-		Lifecycle::$calls = 0; Lifecycle::$core_notifies = true;
+		Lifecycle::$calls = 0; Lifecycle::$core_notifies = true; Lifecycle::$blocks = null; Lifecycle::$blocked_mail = true; Lifecycle::$blocked_by_mer = false;
 		YSLogger::$logs = []; Notice::$records = []; $GLOBALS['v085_events'] = []; $GLOBALS['v085_template_missing'] = false;
 		Attempt::$historical = 'not_late'; Attempt::$claim_allowed = true; Attempt::$historical_match = false;
 		EcpgClient::$queries = 0; EcpayPaymentClient::$queries = 0;
@@ -496,6 +510,28 @@ namespace {
 	reset_order(); core_mode( 'false' );
 	$r = ecpg_apply();
 	check( 'paid_after_close' === $r['status'] && 1 === EcpgClient::$queries && 1 === count( plugin_notes() ) && str_contains( plugin_notes()[0], '已向綠界查單確認' ) && ! str_contains( plugin_notes()[0], '已驗證檢查碼' ), 'K1f_ECPG_queried_path_note_still_says_query_confirmed' );
+
+	// ── 續約單收到款、核心對不出是哪一期：核心記成擋下的款（一則備註、一封店家信），外掛不另外再記、不多一則 ──────────
+	$only_core = static fn (): bool => 1 === core_notes() && [] === plugin_notes() && mail_note_is( null ) && 0 === Policy::$plugin_calls && ! isset( Store::read( 85 )['_ys_payment_settlement']['paid_after_close'] );
+	foreach ( [ 'cancelled', 'failed', 'timeout' ] as $status ) {
+		aio_order( $status ); Lifecycle::$blocks = 'unverified';
+		check( 200 === aio_notify() && $only_core() && 1 === count( ledger( V085_MARKER_AIO ) ), 'P1_AIO_' . $status . '_period_unknown_keeps_only_the_core_note' );
+		check( 200 === aio_notify() && $only_core() && 1 === count( ledger( V085_MARKER_AIO ) ), 'P2_AIO_' . $status . '_period_unknown_replay_adds_nothing' );
+		reset_order( $status ); Lifecycle::$blocks = 'unverified';
+		check( 'paid_after_close' === ecpg_apply()['status'] && $only_core() && 1 === count( ledger( V085_MARKER_ECPG ) ), 'P3_ECPG_' . $status . '_period_unknown_keeps_only_the_core_note' );
+		check( 'paid_after_close' === ecpg_apply()['status'] && $only_core() && 1 === count( ledger( V085_MARKER_ECPG ) ), 'P4_ECPG_' . $status . '_period_unknown_replay_adds_nothing' );
+	}
+	foreach ( [ 'AIO', 'ECPG' ] as $way ) {
+		$go = static function () use ( $way ): void { 'AIO' === $way ? aio_notify() : ecpg_apply(); };
+		'AIO' === $way ? aio_order() : reset_order(); Lifecycle::$blocks = 'unverified'; Lifecycle::$blocked_by_mer = true; $go();
+		check( $only_core(), 'P5_' . $way . '_period_unknown_fact_first_filed_under_order_number' );
+		'AIO' === $way ? aio_order() : reset_order(); Lifecycle::$blocks = 'unverified'; Lifecycle::$blocked_mail = false; $GLOBALS['v085_template_missing'] = true; $go();
+		check( one_payment_notes( 'core+supplement' ) && mail_note_is( 'template_missing' ) && 0 === Policy::$plugin_calls, 'P6_' . $way . '_period_unknown_without_template_says_mail_not_sent' );
+	}
+	reset_order(); Lifecycle::$blocks = 'amount_mismatch';
+	check( 'paid_after_close' === ecpg_apply()['status'] && $only_core(), 'P7_ECPG_amount_mismatch_on_current_attempt_never_says_mail_not_sent' );
+	aio_order(); Lifecycle::$blocks = 'amount_mismatch';
+	check( 200 === aio_notify() && 1 === Policy::$plugin_calls && 1 === count( Store::read( 85 )['_ys_payment_settlement']['paid_after_close'] ?? [] ) && mail_note_is( null ), 'P8_AIO_amount_mismatch_still_registers_for_review' );
 
 	echo 'V085_RESULT ' . $fail . '/' . $count . "\n";
 	exit( $fail ? 1 : 0 );

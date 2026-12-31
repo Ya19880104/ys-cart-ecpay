@@ -548,6 +548,8 @@ namespace YangSheep\YSCartEcpay\Payment {
 	 * $rotate_at_cas：claim 之後、核心 CAS 之前付款嘗試輪替，核心以 guard 判 stale。
 	 */
 	final class EcpayPaymentAttempt {
+		/** 測試裡的訂單都沒有店家處理過的付款；真的那一支由 v124、v125 檢查。 */
+		public static function payment_handled_by_store( array $detail, mixed $trade_no, string $merchant_trade_no ): bool { return false; }
 		public const ACTION_SUCCESS = 'success';
 		public const ACTION_FAILURE = 'failure';
 		public static string $terminal = '';

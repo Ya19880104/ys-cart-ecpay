@@ -5,7 +5,8 @@
  * 期望（全部手寫）：
  *   A 先前那次的編號：回到同一張訂單的感謝頁；不發新的瀏覽憑證（能不能看訂單照核心原本的訪客憑證與登入規則）。
  *     信用卡、ATM、超商代碼、條碼、訂單後來改用別家金流都一樣。
- *   B 目前這次的編號：檢查通過就照舊發瀏覽憑證並回到感謝頁；沒有通過就到訂單查詢頁，不發瀏覽憑證，不帶任何訂單資料。
+ *   B 目前這次的編號：環境、商店代號、金額和建單時相同，照舊發瀏覽憑證並回到感謝頁，測試環境與正式環境都一樣；
+ *     很舊的訂單沒有記下這三項，照舊。有一項不同或付款明細讀不到，到訂單查詢頁，不發瀏覽憑證、不帶訂單資料。
  *   C 先前那次的金額、商店代號或環境和建單時不同、付款明細讀不到、編號查不到訂單、驗章不過、沒帶資料：
  *     到訂單查詢頁，不發瀏覽憑證，不帶任何訂單資料；不送去結帳頁（購物車是空的）。
  *   D 驗章失敗次數太多：照舊顯示文字頁。
@@ -237,27 +238,27 @@ namespace {
 	Settings::$test_mode = false;
 	$current( [ 'ecpay_environment' => 'live' ] );
 	$got = $back( $now );
-	$check( [ $thanks, 302, [ 7 ] ] === $got, 'B case 1, the current payment: the viewing token is issued and the customer returns to the order', $got );
+	$check( [ $thanks, 302, [ 7 ] ] === $got, 'B a live payment on a live site: the viewing token is issued and the customer returns to the order', $got );
 	$current( [ 'ecpay_environment' => 'stage' ] );
 	$got = $back( $now );
-	$check( [ $lookup, 302, [] ] === $got, 'B case 2, the current payment: the order lookup page, no viewing token', $got );
+	$check( [ $lookup, 302, [] ] === $got, 'B a test payment, the site now runs in live mode: the order lookup page, no viewing token', $got );
 	Settings::$test_mode = true;
 	foreach ( [
-		'case 3' => [ [ 'ecpay_environment' => 'live' ], [] ],
-		'case 4' => [ [ 'ecpay_merchant_id' => 'OTHER' ], [] ],
-		'case 5' => [ [], [ 'TradeAmt' => '418' ] ],
-		'case 6' => [ [], [ 'TradeAmt' => null ] ],
-		'case 7' => [ [ 'payment_provider' => 'payuni' ], [] ],
+		'it was a live payment, the site now runs in test mode' => [ [ 'ecpay_environment' => 'live' ], [] ],
+		'it was made under another merchant'                    => [ [ 'ecpay_merchant_id' => 'OTHER' ], [] ],
+		'the amount differs'                                    => [ [], [ 'TradeAmt' => '418' ] ],
+		'there is no amount'                                    => [ [], [ 'TradeAmt' => null ] ],
+		'the record belongs to another provider'                => [ [ 'payment_provider' => 'payuni' ], [] ],
 	] as $label => [ $stored, $patch ] ) {
 		$current( $stored );
 		$got = $back( $now, $patch );
-		$check( [ $lookup, 302, [] ] === $got, "B {$label}, the current payment: the order lookup page, no viewing token", $got );
+		$check( [ $lookup, 302, [] ] === $got, "B the current payment, {$label}: the order lookup page, no viewing token", $got );
 	}
 	$current();
 	OrderPaymentDetail::$readable = false;
 	$got = $back( $now );
-	$check( [ $lookup, 302, [] ] === $got, 'B case 8, the current payment: the order lookup page, no viewing token', $got );
-	/** 另一種付款明細的訂單。 */
+	$check( [ $lookup, 302, [] ] === $got, 'B the current payment, the payment record cannot be read: the order lookup page, no viewing token', $got );
+	/** 很舊的訂單：付款明細只有編號。 */
 	$old = static function ( string $total = '419.00' ) use ( $current, $now ): void {
 		$current();
 		$detail = json_decode( YSOrder::$rows[7]['payment_detail'], true );
@@ -266,13 +267,13 @@ namespace {
 	};
 	$old();
 	$got = $back( $now );
-	$check( [ $thanks, 302, [ 7 ] ] === $got, 'B case 9, the current payment: the viewing token is issued and the customer returns to the order', $got );
+	$check( [ $thanks, 302, [ 7 ] ] === $got, 'B an old order that only recorded the number: the viewing token is issued and the customer returns to the order', $got );
 	$old();
 	$got = $back( $now, [ 'TradeAmt' => '418' ] );
-	$check( [ $lookup, 302, [] ] === $got, 'B case 10, the current payment: the order lookup page', $got );
+	$check( [ $lookup, 302, [] ] === $got, 'B an old order, the amount is not the order total: the order lookup page', $got );
 	$old( '0.00' );
 	$got = $back( $now, [ 'TradeAmt' => null ] );
-	$check( [ $lookup, 302, [] ] === $got, 'B case 11, the current payment: the order lookup page', $got );
+	$check( [ $lookup, 302, [] ] === $got, 'B an old order without a readable total, no amount was sent: the order lookup page', $got );
 
 	foreach ( [
 		'the amount differs'                       => [ [], [ 'TradeAmt' => '418' ] ],

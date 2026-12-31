@@ -6,10 +6,14 @@ namespace YangSheep\YSCartEcpay\Payment;
 defined( 'ABSPATH' ) || exit;
 
 use YangSheep\Ecommerce\Services\Payment\YSBankTransferMethodId;
+use YangSheep\Ecommerce\Services\Payment\YSManualCollectionRecord;
+use YangSheep\Ecommerce\Services\Payment\YSOutstandingPaymentCodes;
 use YangSheep\Ecommerce\Services\Payment\YSPaymentAttempt;
 use YangSheep\Ecommerce\Services\Payment\YSPaymentDispatch;
 use YangSheep\Ecommerce\Services\Payment\YSPaymentMerchantTradeNo;
 use YangSheep\Ecommerce\Services\Payment\YSPaymentDetailStore;
+use YangSheep\Ecommerce\Services\Payment\YSSettledOriginalPayment;
+use YangSheep\Ecommerce\Services\Payment\YSUsedPaymentCode;
 use YangSheep\Ecommerce\Models\YSOrder;
 use YangSheep\YSCartEcpay\Support\EcpayAmount;
 use YangSheep\YSCartEcpay\Support\DetailWriteOutcome;
@@ -126,6 +130,91 @@ final class EcpayPaymentAttempt {
 	}
 
 	/**
+	 * 綠界回報的這筆付款，是不是店家確認處理過、訂單已經改回等候付款的那一筆（YS CART 3.0.7 起）。是的話不是新的付款：
+	 * 不入帳、不寫訂單、不通知店家。重新付款換過號之後仍然認得。沒有 YSUsedPaymentCode 的 YS CART 一律回 false。
+	 *
+	 * @param array<string,mixed> $detail
+	 */
+	public static function payment_handled_by_store( array $detail, mixed $trade_no, string $merchant_trade_no ): bool {
+		$trade_no = self::provider_trade_no( $trade_no );
+		return null !== $trade_no
+			&& self::handled_payment_supported()
+			&& YSSettledOriginalPayment::matches( $detail, $trade_no, $merchant_trade_no );
+	}
+
+	private static function handled_payment_supported(): bool {
+		return class_exists( YSUsedPaymentCode::class ) && class_exists( YSSettledOriginalPayment::class );
+	}
+
+	/**
+	 * 訂單目前這一組轉帳帳號或繳費代碼已經繳過，而且那筆款店家處理過：沒有還能繳的一組要保管。
+	 * 登記人工收款的單，店家也可能確認處理過，但代碼顧客沒有繳過，所以還要對交易編號。
+	 *
+	 * @param array<string,mixed> $detail
+	 */
+	private static function current_code_is_used( object $order, array $detail ): bool {
+		return self::payment_handled_by_store( $detail, $detail['trade_no'] ?? null, (string) ( $detail['mer_trade_no'] ?? '' ) )
+			&& YSSettledOriginalPayment::current( $detail, $order->gateway_trade_no ?? null );
+	}
+
+	/**
+	 * 店家登記人工收款、之後確認處理過改回等候付款：目前這一組顧客沒有繳過，換號時和剛取號的一樣要保管。
+	 * 綠界另外收過這一組的錢（收款紀錄裡有它的編號）就不算。
+	 *
+	 * @param array<string,mixed> $detail
+	 */
+	private static function current_code_unpaid_after_manual_collection( object $order, array $detail ): bool {
+		if ( ! self::handled_payment_supported()
+			|| ! YSManualCollectionRecord::detail_is_manual_collection( $detail )
+			|| ! YSSettledOriginalPayment::current( $detail, $order->gateway_trade_no ?? null ) ) {
+			return false;
+		}
+		$receipts = wp_json_encode( [
+			$detail['_ys_payment_settlement'] ?? null, // 鍵名同 YSPaymentSettlementPolicy::STATE_KEY。
+			$detail[ EcpayLatePaidNotify::RECORD_KEY ] ?? null,
+			$detail[ EcpayLatePaidNotify::MARKER_KEY ] ?? null,
+		] );
+		foreach ( [ 'trade_no', 'mer_trade_no' ] as $key ) {
+			$number = $detail[ $key ] ?? null;
+			if ( ! is_string( $receipts ) || ! is_string( $number ) || '' === $number || str_contains( $receipts, $number ) ) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * 前一組付款紀錄收到的每一筆錢，都是店家確認處理過的那一筆。
+	 *
+	 * @param array<string,mixed> $detail
+	 * @param array<string,mixed> $entry
+	 */
+	private static function late_payments_handled_by_store( array $detail, array $entry ): bool {
+		$trades = self::LATE_STATE_PAID_MANUAL === $entry['state'] ? [ $entry['last_trade_no'] ] : [];
+		foreach ( $entry['anomalies'] as $anomaly ) {
+			if ( self::ACTION_SUCCESS === ( $anomaly['action'] ?? null ) ) {
+				$trades[] = $anomaly['trade_no'] ?? null;
+			}
+		}
+		foreach ( $trades as $trade_no ) {
+			if ( ! self::payment_handled_by_store( $detail, $trade_no, $entry['mer_trade_no'] ) ) {
+				return false;
+			}
+		}
+		return [] !== $trades;
+	}
+
+	/**
+	 * 先前換掉的那一組還沒有過期：沒有指定付款方式的詢問要擋下，YS CART 才會列出那一組請顧客去繳。
+	 *
+	 * @param array<string,mixed> $detail
+	 */
+	private static function retired_code_is_usable( object $order, array $detail ): bool {
+		$codes = YSOutstandingPaymentCodes::of( $order, $detail, 'ecpay_predecessor_unresolved', time() );
+		return true === ( $codes['usable'] ?? false );
+	}
+
+	/**
 	 * Project the one safe successor exception for an exact issued ATM/CVS code.
 	 *
 	 * @param array<string,mixed> $detail
@@ -160,8 +249,9 @@ final class EcpayPaymentAttempt {
 					'message'    => '這張訂單先前的綠界付款紀錄讀不出來，要先由本店核對，才能重新付款。請不要另外再付款，並聯絡本店。',
 				] );
 			}
-			if ( self::LATE_STATE_PAID_MANUAL === $entry['state']
-				|| self::late_entry_has_success_anomaly( $entry ) ) {
+			if ( ( self::LATE_STATE_PAID_MANUAL === $entry['state']
+				|| self::late_entry_has_success_anomaly( $entry ) )
+				&& ! self::late_payments_handled_by_store( $detail, $entry ) ) {
 				return array_replace( $base, [
 					'recognized' => true,
 					'reason'     => 'ecpay_predecessor_unresolved',
@@ -179,6 +269,8 @@ final class EcpayPaymentAttempt {
 		$issued_offline = isset( self::OFFLINE_GATEWAYS[ $gateway ] )
 			&& hash_equals( $gateway, $method )
 			&& 'offline_payment' === (string) ( $order->status ?? '' );
+		// 這一組已經繳過、店家也處理過那筆款：不用保管，也不寫進前一組付款紀錄，交核心換號。
+		$used = $issued_offline && self::current_code_is_used( $order, $detail );
 		$successor_delayed = '' === $successor_gateway_id
 			? false
 			: self::successor_may_issue_delayed_instrument( $successor_gateway_id );
@@ -186,10 +278,13 @@ final class EcpayPaymentAttempt {
 			return array_replace( $base, [
 				'recognized' => true,
 				'reason'     => 'ecpay_predecessor_unresolved',
-				'message'    => $issued_offline ? self::PRIOR_INSTRUMENT_REFUSED : self::PRIOR_INSTRUMENT_OTHER_METHOD,
+				'message'    => $issued_offline && ! $used ? self::PRIOR_INSTRUMENT_REFUSED : self::PRIOR_INSTRUMENT_OTHER_METHOD,
 			] );
 		}
 		if ( ! $issued_offline ) {
+			return $base;
+		}
+		if ( $used && ( ! $has_open || '' !== $successor_gateway_id || ! self::retired_code_is_usable( $order, $detail ) ) ) {
 			return $base;
 		}
 		$base['recognized'] = true;
@@ -221,7 +316,9 @@ final class EcpayPaymentAttempt {
 		$pay_no = self::bounded_text( $detail['pay_no'] ?? null, 100 );
 		$expires = self::bounded_text( $detail['expire_date'] ?? null, 100 );
 		$bank = self::bounded_text( $detail['bank_type'] ?? null, 30 );
-		$family = self::offline_payment_family( $detail['payment_type'] ?? null );
+		// 登記人工收款時核心把付款方式、狀態、派送改成人工收款的，其他和剛取號時相同。
+		$manual = self::current_code_unpaid_after_manual_collection( $order, $detail );
+		$family = $manual ? self::OFFLINE_GATEWAYS[ $gateway ] : self::offline_payment_family( $detail['payment_type'] ?? null );
 		$credentials = Settings::payment_credentials();
 		$merchant_id = (string) ( $credentials['merchant_id'] ?? '' );
 		$environment = ! empty( $credentials['test_mode'] ) ? 'stage' : 'live';
@@ -237,7 +334,7 @@ final class EcpayPaymentAttempt {
 			|| null === $pay_no || null === $expires
 			|| ( 'atm' === self::OFFLINE_GATEWAYS[ $gateway ] && null === $bank )
 			|| self::OFFLINE_GATEWAYS[ $gateway ] !== $family
-			|| ! in_array( (string) ( $detail['trade_status'] ?? '' ), [ '2', '10100073' ], true )
+			|| ( ! $manual && ! in_array( (string) ( $detail['trade_status'] ?? '' ), [ '2', '10100073' ], true ) )
 			|| ! is_string( $attempt['id'] ?? null ) || ! hash_equals( $mtn, $attempt['id'] )
 			|| ! self::modern_dispatch_matches(
 				$detail,
@@ -245,7 +342,7 @@ final class EcpayPaymentAttempt {
 				$gateway,
 				$operation,
 				(string) ( $record['token'] ?? '' ),
-				[ YSPaymentDispatch::STATE_SUBMITTED ]
+				[ $manual ? YSPaymentDispatch::STATE_TERMINAL : YSPaymentDispatch::STATE_SUBMITTED ]
 			)
 			|| ! is_string( $handoff['operation_key'] ?? null )
 			|| ! hash_equals( $operation, $handoff['operation_key'] )
@@ -978,6 +1075,7 @@ final class EcpayPaymentAttempt {
 	 * separate attempt for manual reconciliation, yet it must not remain payable.
 	 * OPEN/provider-terminal receipts are observations, not a reason to disturb
 	 * the current dispatch; malformed ledgers fail closed.
+	 * 前一組收到的錢都是店家確認處理過的（YS CART 3.0.7 起）就不擋：新的這一次正是為了那之後的付款。
 	 *
 	 * @param array<string,mixed> $detail
 	 */
@@ -1008,8 +1106,8 @@ final class EcpayPaymentAttempt {
 		foreach ( $ledger['entries'] as $entry_key => $entry ) {
 			if ( ! is_string( $entry_key ) || ! is_array( $entry )
 				|| ! self::valid_late_entry_for_order( $entry_key, $entry, $order_id )
-				|| self::LATE_STATE_PAID_MANUAL === $entry['state']
-				|| self::late_entry_has_success_anomaly( $entry ) ) {
+				|| ( ( self::LATE_STATE_PAID_MANUAL === $entry['state'] || self::late_entry_has_success_anomaly( $entry ) )
+					&& ! self::late_payments_handled_by_store( $detail, $entry ) ) ) {
 				return false;
 			}
 		}

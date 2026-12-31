@@ -243,7 +243,7 @@ namespace YangSheep\YSCartEcpay\Payment {
 		}
 		public static function record_historical_callback( mixed ...$args ): string { return self::LATE_CALLBACK_NOT_LATE; }
 		public static function historical_callback_matches( mixed ...$args ): bool { return false; }
-		/** 判斷規則由 v114 守；這裡只看控制器有沒有把這次的資料交進來。 */
+		/** 核對的規則由 v114 守；這裡只看控制器有沒有把這次的編號、金額、商店代號交進來。 */
 		public static function current_return_matches( mixed ...$args ): bool { return [ 'TEST-ORDER-TRADE', 100, 'TEST-MERCHANT' ] === array_slice( $args, 2, 3 ); }
 		public static function callback_claim( mixed ...$args ): ?array { return null; }
 	}

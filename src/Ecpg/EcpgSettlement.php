@@ -356,6 +356,11 @@ final class EcpgSettlement {
 		$action   = 1 === $rtn_code ? EcpayPaymentAttempt::ACTION_SUCCESS : EcpayPaymentAttempt::ACTION_FAILURE;
 		$reports_paid      = self::reports_paid( $data );
 		$callback_trade_no = trim( sanitize_text_field( (string) ( $order_info['TradeNo'] ?? '' ) ) );
+		// 店家確認處理過、訂單已經改回等候付款的那筆付款又通知一次：不是新的付款，不查單、不寫訂單、不通知店家。
+		if ( $reports_paid && EcpayPaymentAttempt::payment_handled_by_store( $detail_now, $callback_trade_no, $merchant_trade_no ) ) {
+			YSLogger::info( 'ecpay', '綠界再次通知店家已經處理過的付款；訂單沒有變更', [ 'order_id' => $order_id, 'source' => $source ] );
+			return self::outcome( self::STATUS_ALREADY_PAID, '' );
+		}
 		if ( EcpayPaymentAttempt::historical_callback_matches(
 			$order,
 			$detail_now,
@@ -1239,7 +1244,8 @@ final class EcpgSettlement {
 	 * log 記 info（無需處理），不記 CRITICAL；其他情況照舊 CRITICAL 與人工處理字樣。回給呼叫端的結果也一樣（paid_after_close_outcome()）。
 	 *
 	 * $blocked＝核心入帳以金額或幣別不符拒絕（credit_superseded()）：核心的備註與店家信走它的 blocked 紀錄，核心是否已寫備註、
-	 * 已認領店家信改看那一份（core_noted_blocked_payment()、core_claimed_blocked_payment()）。
+	 * 已認領店家信改看那一份（core_noted_blocked_payment()、core_claimed_blocked_payment()）。沒有帶 $blocked、核心卻只留了 blocked 紀錄
+	 * （續約單對不出是哪一期，或金額和訂單不符）也看那一份；店家信已認領的話，那一則備註寫了原因、交易編號與金額，外掛只留記號，不加備註。
 	 *
 	 * @return array{status:string,message:string,vault:string,retryable:bool,original_replay?:true}
 	 */
@@ -1257,7 +1263,8 @@ final class EcpgSettlement {
 			static function ( array $detail ) use ( $merchant_trade_no, $trade_no, $amount, $source, $paid_by, $original_replay, $blocked, &$amount_conflict, &$mail_reason, &$reason_cache ): ?array {
 				$amount_conflict = false;
 				$mail_reason     = null;
-				$core_claimed    = $blocked
+				$in_blocked      = $blocked || self::core_only_blocked( $detail, $trade_no );
+				$core_claimed    = $in_blocked
 					? self::core_claimed_blocked_payment( $detail, $trade_no )
 					: self::core_claimed_paid_after_close( $detail, $trade_no );
 				if ( self::paid_after_close_recorded( $detail, $trade_no ) ) {
@@ -1276,7 +1283,10 @@ final class EcpgSettlement {
 					'detected_at' => time(),
 				];
 				$detail[ self::PAID_AFTER_CLOSE_KEY ] = $ledger;
-				$core_noted = $blocked
+				if ( $in_blocked && ! $blocked && $core_claimed ) {
+					return $detail;
+				}
+				$core_noted = $in_blocked
 					? self::core_noted_blocked_payment( $detail, $trade_no )
 					: self::core_noted_paid_after_close( $detail, $trade_no );
 				$note = self::closed_payment_note( $merchant_trade_no, $trade_no, $amount, $paid_by, $core_noted, $original_replay, self::VERIFIED_BY_QUERY );
@@ -1568,7 +1578,7 @@ final class EcpgSettlement {
 	 */
 	public static function core_claimed_blocked_payment( array $detail, string $trade_no ): bool {
 		$notices = self::core_settlement_state( $detail )['notices']['blocked_payment'] ?? null;
-		return '' !== $trade_no && is_array( $notices ) && isset( $notices[ self::core_blocked_payment_key( $trade_no ) ] );
+		return '' !== $trade_no && is_array( $notices ) && isset( $notices[ self::core_blocked_payment_key( $detail, $trade_no ) ] );
 	}
 
 	/**
@@ -1581,7 +1591,30 @@ final class EcpgSettlement {
 			return true;
 		}
 		$facts = self::core_settlement_state( $detail )['blocked_payment'] ?? null;
-		return '' !== $trade_no && is_array( $facts ) && isset( $facts[ self::core_blocked_payment_key( $trade_no ) ] );
+		return '' !== $trade_no && is_array( $facts ) && isset( $facts[ self::core_blocked_payment_key( $detail, $trade_no ) ] );
+	}
+
+	/**
+	 * 核心只把這一筆記成擋下的款，沒有記成已結束訂單的收款。
+	 *
+	 * @param array<string,mixed> $detail
+	 */
+	public static function core_only_blocked( array $detail, string $trade_no ): bool {
+		return ! self::core_noted_paid_after_close( $detail, $trade_no ) && self::core_noted_blocked_payment( $detail, $trade_no );
+	}
+
+	/**
+	 * 上面那一種，而且原因是 unverified（核心 3.0.7：續約單記的訂閱期別跟訂單對不起來）。金額不符的不算：那一種照舊再交已結束訂單收款通知，
+	 * 才會列進店家的提醒清單。
+	 *
+	 * @param array<string,mixed> $detail
+	 */
+	public static function core_blocked_unidentified( array $detail, string $trade_no ): bool {
+		if ( ! self::core_only_blocked( $detail, $trade_no ) ) {
+			return false;
+		}
+		$fact = self::core_settlement_state( $detail )['blocked_payment'][ self::core_blocked_payment_key( $detail, $trade_no ) ] ?? null;
+		return is_array( $fact ) && 'unverified' === ( $fact['reason'] ?? null );
 	}
 
 	/**
@@ -1643,8 +1676,17 @@ final class EcpgSettlement {
 		return hash( 'sha256', 'payment|' . $trade_no );
 	}
 
-	/** 核心 blocked 紀錄（金額或幣別不符、先前付款嘗試）與通知認領的鍵。 */
-	private static function core_blocked_payment_key( string $trade_no ): string {
+	/**
+	 * 核心 blocked 紀錄（金額或幣別不符、先前付款嘗試、續約單對不出是哪一期）與通知認領的鍵。同一筆先前只知道商店訂單編號時，核心沿用
+	 * 那時的鍵、把交易編號補進去，所以先照交易編號找。
+	 */
+	private static function core_blocked_payment_key( array $detail, string $trade_no ): string {
+		$facts = self::core_settlement_state( $detail )['blocked_payment'] ?? null;
+		foreach ( is_array( $facts ) ? $facts : [] as $key => $fact ) {
+			if ( is_array( $fact ) && is_string( $fact['trade_no'] ?? null ) && '' !== $trade_no && hash_equals( $fact['trade_no'], $trade_no ) ) {
+				return (string) $key;
+			}
+		}
 		return hash( 'sha256', 'blocked|' . $trade_no );
 	}
 

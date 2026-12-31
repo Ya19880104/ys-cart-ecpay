@@ -265,6 +265,8 @@ final class Plugin {
 		add_filter( 'ys_ec_shipping_requester', [ $this, 'register_shipping_requester' ], 10, 2 );
 		add_filter( 'ys_ec_shipping_carrier_adapter', [ $this, 'register_carrier_adapter' ], 10, 2 );
 		add_filter( 'ys_ec_shipping_provider_labels', [ $this, 'register_shipping_provider_label' ] );
+		// 訂單頁「重新建立物流單」「重新取單」「重選超商」：上一次結果不明時，先向綠界查過再決定要不要重新建立。
+		add_filter( 'rest_dispatch_request', [ Shipping\Ecpay\EcpayUnknownShipment::class, 'check_before_release' ], 10, 4 );
 		add_filter( 'ys_ec_validate_store_selection', [ $this, 'validate_store_selection' ], 10, 4 );
 		add_filter( 'ys_ec_claim_store_selection', [ $this, 'claim_store_selection' ], 10, 5 );
 		add_filter( 'ys_ec_resolve_fulfillment_selection_v1', [ $this, 'resolve_fulfillment_selection' ], 10, 3 );

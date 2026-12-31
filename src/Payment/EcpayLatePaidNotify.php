@@ -280,7 +280,8 @@ final class EcpayLatePaidNotify {
 	 * 未付款拒絕（不可重試，$from 是核心回報的狀態）。以前直接 ACK，外掛沒有記號、備註與提示。
 	 * 這裡改走外掛的已結束記號流程（同 settle() 裡核心拒絕、訂單已結束的那一段）：
 	 *   - 同一筆交易的記號或記錄已在＝重送：不寫、不記 log，回 replay（ACK）。
-	 *   - 否則交核心公開的已結束訂單收款通知（冪等；核心擋下 mark_paid 時通常已自己通知過，不會重寄），再留記號
+	 *   - 否則交核心公開的已結束訂單收款通知（冪等；核心擋下 mark_paid 時通常已自己通知過，不會重寄；核心對不出是續約的哪一期、
+	 *     已記成擋下的款時不交，交了同一筆款會再記一次、再寄一封），再留記號
 	 *     （attempt＝current_attempt）、外掛備註（核心已寫就只加補充說明）、CRITICAL；這一次寫下記號而核心沒有認領店家通知＝備註後面
 	 *     接一句店家信沒寄出的說明、記 error（信沒寄出不回 500）。記號落盤回 paid_after_close（ACK），沒落盤回 persist_failed（500，綠界重送）。
 	 * 不查單：通知已驗章，MerchantTradeNo、金額、商店代號、環境、付款嘗試都已由 callback_claim 綁定（與核心 mark_paid 用的同一個）。
@@ -300,7 +301,9 @@ final class EcpayLatePaidNotify {
 		if ( self::marker_recorded( $detail, $trade_no ) ) {
 			return self::replay( $order_id, $detail, $trade_no );
 		}
-		self::notify_core_paid_after_close( $order_id, $mtn, $trade_no, $amount );
+		if ( ! EcpgSettlement::core_blocked_unidentified( OrderPaymentDetail::read( $order_id ) ?? [], $trade_no ) ) {
+			self::notify_core_paid_after_close( $order_id, $mtn, $trade_no, $amount );
+		}
 		return self::record_marker( $order, $from, $mtn, $trade_no, $amount, self::ATTEMPT_CURRENT, EcpgSettlement::VERIFIED_BY_CURRENT_ATTEMPT );
 	}
 
@@ -572,7 +575,8 @@ final class EcpayLatePaidNotify {
 	 * （EcpgSettlement::core_skips_original_payment_replay()；一般綠界的訂單列只由已付款的 CAS 寫，傳 true）；這時外掛備註寫明是原付款的
 	 * 再次通知。這時 log 記 info（同一筆付款重送、無需處理），不記 CRITICAL。
 	 * $blocked＝核心入帳以金額或幣別不符拒絕（credit_superseded()）：核心的備註與店家信走它的 blocked 紀錄，核心是否已寫備註、已認領
-	 * 店家信改看那一份（EcpgSettlement::core_noted_blocked_payment()、core_claimed_blocked_payment()）。
+	 * 店家信改看那一份（EcpgSettlement::core_noted_blocked_payment()、core_claimed_blocked_payment()）。沒有帶 $blocked、核心卻只留了
+	 * blocked 紀錄（續約單對不出是哪一期）也看那一份；店家信已認領的話，那一則備註寫了原因、交易編號與金額，外掛只留記號，不加備註。
 	 */
 	private static function record_marker( object $order, string $status, string $mtn, string $trade_no, int $amount, string $attempt, string $verified_by, bool $blocked = false ): string {
 		$order_id        = (int) ( $order->id ?? 0 );
@@ -585,7 +589,8 @@ final class EcpayLatePaidNotify {
 			$order_id,
 			static function ( array $detail ) use ( $mtn, $trade_no, $amount, $attempt, $paid_by, $original_replay, $verified_by, $blocked, &$mail_reason, &$reason_cache ): ?array {
 				$mail_reason  = null;
-				$core_claimed = $blocked
+				$in_blocked   = $blocked || EcpgSettlement::core_only_blocked( $detail, $trade_no );
+				$core_claimed = $in_blocked
 					? EcpgSettlement::core_claimed_blocked_payment( $detail, $trade_no )
 					: EcpgSettlement::core_claimed_paid_after_close( $detail, $trade_no );
 				if ( self::marker_recorded( $detail, $trade_no ) ) {
@@ -602,7 +607,10 @@ final class EcpayLatePaidNotify {
 					'attempt'  => $attempt,
 				];
 				$detail[ self::MARKER_KEY ] = $ledger;
-				$core_noted = $blocked
+				if ( $in_blocked && ! $blocked && $core_claimed ) {
+					return $detail;
+				}
+				$core_noted = $in_blocked
 					? EcpgSettlement::core_noted_blocked_payment( $detail, $trade_no )
 					: EcpgSettlement::core_noted_paid_after_close( $detail, $trade_no );
 				$note = EcpgSettlement::closed_payment_note( $mtn, $trade_no, $amount, $paid_by, $core_noted, $original_replay, $verified_by );

@@ -5,6 +5,8 @@ namespace YangSheep\YSCartEcpay\Shipping\Ecpay;
 
 defined( 'ABSPATH' ) || exit;
 
+use YangSheep\Ecommerce\Models\YSOrder;
+use YangSheep\Ecommerce\Services\Payment\YSUsedPaymentCode;
 use YangSheep\YSCartEcpay\Support\CheckMacValue;
 use YangSheep\YSCartEcpay\Support\CoreShippingContract;
 use YangSheep\YSCartEcpay\Support\ExactMaintenanceLease;
@@ -328,6 +330,8 @@ final class EcpayShippingRequester {
 	 * 上限來自型錄 descriptor（官方 guide：CVS 全系列 1~20,000；宅配無上限，
 	 * 但 `IsCollection=Y` 一律 20,000）。
 	 *
+	 * 唯一的例外是 0 元又不代收的訂單，見 sends_goods_price()：沒有要收的錢，這一欄只是商品價值。
+	 *
 	 * @param array<string,mixed> $order_data
 	 */
 	private function resolve_goods_amount( array $order_data, bool $is_collection ): int {
@@ -337,6 +341,15 @@ final class EcpayShippingRequester {
 
 		$raw    = (float) ( $order_data['product_amount'] ?? $order_data['total'] ?? 0 );
 		$amount = (int) round( $raw );
+
+		if ( self::sends_goods_price( $order_data ) ) {
+			global $wpdb;
+			$items = YSOrder::get_items( (int) ( $order_data['order_id'] ?? 0 ) );
+			if ( [] === $items && '' !== (string) $wpdb->last_error ) {
+				throw new \RuntimeException( self::ORDER_ITEMS_UNREAD_MESSAGE );
+			}
+			return self::goods_price( $items, $this->method->amount_max( false ) );
+		}
 
 		if ( $amount < 1 ) {
 			throw new \RuntimeException(
@@ -359,6 +372,34 @@ final class EcpayShippingRequester {
 		}
 
 		return $amount;
+	}
+
+	/**
+	 * 這張訂單是不是 0 元（四捨五入到整數）又不代收：綠界最少要填 1 元，這時改填商品原價。
+	 *
+	 * YS CART 3.0.7 起才這樣填（YSUsedPaymentCode 是那一版才有的類別）；更早的版本照舊不建立。
+	 *
+	 * @param array<string,mixed> $order_data
+	 */
+	private static function sends_goods_price( array $order_data ): bool {
+		return 0 === (int) round( (float) ( $order_data['product_amount'] ?? $order_data['total'] ?? -1 ) )
+			&& self::COD_GATEWAY_ID !== trim( (string) ( $order_data['payment_method'] ?? self::COD_GATEWAY_ID ) )
+			&& class_exists( YSUsedPaymentCode::class );
+	}
+
+	/**
+	 * 商品原價合計：下單時的單價乘數量，訂單折扣、優惠碼、購物金扣掉之前的金額。最少 1 元，超過物流方式的上限就填上限。
+	 *
+	 * @param array<int,object> $items 訂單明細
+	 */
+	private static function goods_price( array $items, ?int $max ): int {
+		$sum = 0.0;
+		foreach ( $items as $item ) {
+			$sum += (float) $item->unit_price * (int) $item->quantity;
+		}
+		$amount = max( 1, (int) round( $sum ) );
+
+		return null === $max ? $amount : min( $amount, $max );
 	}
 
 	/**
@@ -1195,6 +1236,9 @@ final class EcpayShippingRequester {
 	/** 物流方式不能用（一般路徑與 exact 路徑同一句；店家在訂單頁看得到，原本是英文）。 */
 	private const NOT_OPERABLE_MESSAGE = '綠界物流方式目前不能用（沒有啟用、物流憑證不完整，或中華郵政沒有設定包裹預設重量），這次沒有送出任何資料給綠界。請到綠界設定頁核對物流方式。';
 
+	/** 0 元訂單要填商品原價、訂單明細卻讀不到（兩條路徑同一句）。再操作一次就會再讀，所以可以重試。 */
+	private const ORDER_ITEMS_UNREAD_MESSAGE = '這張訂單是 0 元，綠界物流單要填商品原價，但這次沒有讀到訂單的商品，所以沒有建立物流單。請重新操作一次。';
+
 	/** 訂單記下的代收方式和付款方式對不上（兩條路徑同一句；原本是英文）。 */
 	private const COLLECTION_MODE_MISMATCH_MESSAGE = '訂單記下的代收方式和付款方式不一致，所以沒有建立綠界物流單。請核對訂單的付款方式和物流方式。';
 
@@ -1249,7 +1293,7 @@ final class EcpayShippingRequester {
 			throw new \RuntimeException( self::EXACT_MAINTENANCE_MESSAGE );
 		}
 		try {
-			$material = $this->exact_material( $site, $method );
+			$material = $this->exact_material( $site, $method, $order_data );
 			if ( isset( $material['failure'] ) ) {
 				$message = (string) $material['failure']['message'];
 				throw false === ( $material['failure']['automatic_retry_allowed'] ?? true )
@@ -1310,7 +1354,7 @@ final class EcpayShippingRequester {
 	 * @return array<string,mixed>
 	 */
 	private function create_order_exact_leased( array $order_data, ExactSettingsReader $site, array $method, string $token ): array {
-		$material = $this->exact_material( $site, $method );
+		$material = $this->exact_material( $site, $method, $order_data );
 		if ( isset( $material['failure'] ) ) {
 			return $material['failure'];
 		}
@@ -1405,12 +1449,13 @@ final class EcpayShippingRequester {
 	}
 
 	/**
-	 * 這次派送要用的原站設定：可操作性、憑證、寄件人預設、退貨門市、郵局預設重量、回呼網址與時間。
+	 * 這次派送要用的原站資料：可操作性、憑證、寄件人預設、退貨門市、郵局預設重量、回呼網址與時間；0 元訂單另讀訂單明細。
 	 *
 	 * @param array<string,mixed> $method
+	 * @param array<string,mixed> $order_data
 	 * @return array<string,mixed> 失敗時只有 `failure` 一個鍵（送出前失敗的回傳值）
 	 */
-	private function exact_material( ExactSettingsReader $site, array $method ): array {
+	private function exact_material( ExactSettingsReader $site, array $method, array $order_data ): array {
 		$method_id = (string) $method['id'];
 
 		// 可操作性：與 ShippingMethodOperability::is_operable() 同義（生命週期、憑證完整、郵局要有預設重量）。
@@ -1461,8 +1506,18 @@ final class EcpayShippingRequester {
 			return [ 'failure' => self::exact_pre_send_failure( 'exact_effect_time_unavailable', '這次出貨的時間格式不對，沒有送出任何資料給綠界。請重新操作一次。' ) ];
 		}
 
+		$items = [];
+		if ( self::sends_goods_price( $order_data ) ) {
+			$read = YSOrder::get_items_fenced( (int) ( $order_data['order_id'] ?? 0 ), $site->fence(), $site->db() );
+			if ( 'error' === $read['status'] || ! $site->custody_intact() ) {
+				return [ 'failure' => self::exact_pre_send_failure( 'exact_order_items_unavailable', self::ORDER_ITEMS_UNREAD_MESSAGE ) ];
+			}
+			$items = $read['items'] ?? [];
+		}
+
 		return [
 			'credentials'          => $credentials,
+			'order_items'          => $items,
 			'default_goods_weight' => max( 0.0, (float) $weight ),
 			'sender'               => $sender,
 			'return_store_id'      => $return_store,
@@ -1485,7 +1540,7 @@ final class EcpayShippingRequester {
 		$credentials    = $material['credentials'];
 		$logistics_type = (string) $method['logistics_type'];
 		$is_collection  = self::exact_is_collection( $order_data, $method );
-		$amount         = self::exact_goods_amount( $order_data, $is_collection, $method );
+		$amount         = self::exact_goods_amount( $order_data, $is_collection, $method, $material['order_items'] );
 
 		$fields = [
 			'MerchantID'        => $credentials['merchant_id'],
@@ -1558,18 +1613,22 @@ final class EcpayShippingRequester {
 	}
 
 	/**
-	 * 與 resolve_goods_amount() 同義（金額不改寫；超過上限就中止）。
+	 * 與 resolve_goods_amount() 同義（金額不改寫；超過上限就中止；0 元又不代收填商品原價）。
 	 *
 	 * @param array<string,mixed> $order_data
 	 * @param array<string,mixed> $method
+	 * @param array<int,object> $items
 	 */
-	private static function exact_goods_amount( array $order_data, bool $is_collection, array $method ): int {
+	private static function exact_goods_amount( array $order_data, bool $is_collection, array $method, array $items ): int {
 		if ( ! array_key_exists( 'product_amount', $order_data ) && ! array_key_exists( 'total', $order_data ) ) {
 			throw new \RuntimeException( '送來的訂單資料沒有訂單金額，沒有建立綠界物流單。請重新整理訂單頁，核對訂單金額後再建立一次。', self::EXACT_FIELD_REJECTED_CODE );
 		}
 
 		$raw    = (float) ( $order_data['product_amount'] ?? $order_data['total'] ?? 0 );
 		$amount = (int) round( $raw );
+		if ( self::sends_goods_price( $order_data ) ) {
+			return self::goods_price( $items, $method['amount_max_prepaid'] );
+		}
 		if ( $amount < 1 ) {
 			throw new \RuntimeException(
 				sprintf( '訂單金額是 %s 元，綠界物流單的金額至少要 1 元，所以沒有建立物流單。請核對訂單金額，或改用其他物流方式。', (string) $amount ),
